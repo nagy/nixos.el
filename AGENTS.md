@@ -18,18 +18,28 @@ live in `README.org`.
 - `ol-nixos.el`: Org link types.  Opt-in, the user loads it.
 - `evil-nixos.el`: Evil bindings.  Opt-in, the user loads it.
 - `test/`: ERT suites, one file per source unit.
-- `flake.nix`: package, baked JSON files, checks, devShell, treefmt.
+- `flake.nix`: the `nagy.emacs` config of `github:nagy/common`, which
+  supplies `melpaBuild`, the ERT run, the lint gate, the dev shell and the
+  formatter, plus the two baked JSON files.  Version, description, licence,
+  homepage and maintainers come from the header of `nixos.el`;
+  `meta.longDescription` is the only metadata the flake states itself.
 - `emacs-screenshot.nix`: reproducible screenshot of a browse buffer.
 
 ## Build and test
 
 - Run `nix build` before you commit.
-- Run `nix flake check`.  It evaluates the package but does not build it.
+- Run `nix flake check`.  That builds the package (whose `checkPhase` runs
+  the ERT suites), the lint gate (`package-lint` plus checkdoc) and the
+  treefmt gate.
 - Run `nix fmt` after an edit.  It runs treefmt through the flake.  Do not
   run `nixfmt` alone.
-- Run one suite in the shell with `emacs --batch -L . -L test -l
-  test/nixos-test.el -f ert-run-tests-batch-and-exit`.  The Evil suite needs
-  the `nix develop` shell, because a bare Emacs has no Evil.
+- Run one suite in the shell with `emacs --batch -L . -L test --eval
+  '(package-initialize)' -l test/nixos-test.el -f
+  ert-run-tests-batch-and-exit`.  Without `package-initialize` a test that
+  needs `nix-mode` skips instead of running.  The Evil suite needs the
+  `nix develop` shell, because a bare Emacs has no Evil.
+- `nix develop` gives Emacs with `magit-section`, `nix-mode` and Evil
+  loadable, plus the `nix` CLI and treefmt.
 
 ## Architecture
 
@@ -94,7 +104,12 @@ marks it with an overlay.
 ## Rules
 
 - Keep the literal `/etc/nixos-options.json` and `/etc/nixos-search.json` in
-  the two defcustoms.  `flake.nix` replaces them in `postPatch`.
+  the two defcustoms.  The `postPatch` option in `flake.nix` replaces them.
+- Keep the package header accurate: `nagy.emacs` reads `Version:`, the
+  `;;; <file> --- <summary>` line, `SPDX-License-Identifier:`, `URL:` and
+  `Maintainer:` from it, and stops evaluation when a field it needs is
+  missing.  Nothing reads `Package-Requires:`, so keep that list and
+  `packageRequires` in `flake.nix` in step by hand.
 - Keep `nixos.el` free of a load of `ol-nixos.el` or `evil-nixos.el`.  The
   user loads both.  A load from inside `nixos.el` runs before its `provide`
   and raises a recursive load error.
@@ -131,8 +146,9 @@ marks it with an overlay.
 
 - `test/nixos-test.el` covers `nixos.el` and `ol-nixos.el`.
   `test/evil-nixos-test.el` covers `evil-nixos.el`.
-- `checkPhase` loads `test/*-test.elc` by glob, so a new file needs no flake
-  edit.  A behavior change ships a test.
+- `checkPhase` loads `test/*-test.el` by glob, so a new file needs no flake
+  edit.  It calls `package-initialize` first, so a test never skips for a
+  dependency the build has.  A behavior change ships a test.
 - A section test reads the tree through `magit-current-section`, `(oref
   section type)`, `(oref section value)` and `(oref section hidden)`.  It
   does not read the buffer text.  A fold hides its body, so `search-forward`

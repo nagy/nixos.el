@@ -16,11 +16,13 @@
 ;; License along with this file.  If not, see
 ;; <https://www.gnu.org/licenses/>.
 
-;; Author: Daniel Nagy
+;; Author: Daniel Nagy <danielnagy@posteo.de>
+;; Maintainer: Daniel Nagy <danielnagy@posteo.de>
 ;; Version: 0.1.0
 ;; Keywords: tools, unix
 ;; URL: https://github.com/nagy/nixos.el
 ;; Package-Requires: ((emacs "30.1") (magit-section "3.0.0") (nix-mode "0"))
+;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
 
