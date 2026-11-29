@@ -2057,21 +2057,14 @@ tarball may change between invocations."
 
 ;;; Thing-At-Point
 
-(defconst nixos--id-chars (string-to-list "-A-Za-z0-9_'\.")
-  "Characters that can appear in a dotted NixOS identifier.
-A list of chars with the hyphen first (so it is literal in both
-`skip-chars-forward' and `rx' char sets).  Shared by
-`nixos--dotted-identifier-re' and `nixos--option-bounds'.")
+(defconst nixos--id-chars "-A-Za-z0-9_'."
+  "Character set of a dotted NixOS identifier, in `skip-chars' syntax.
+A hyphen first stays literal, both for `skip-chars-forward' and inside
+the bracket expressions of `nixos--dotted-identifier-re'.  Shared by
+that regexp and `nixos--option-bounds'.")
 
 (defconst nixos--dotted-identifier-re
-  (let ((any-chars (cons 'any nixos--id-chars)))
-    (rx-to-string
-     (list 'seq 'bos
-           any-chars
-           (list '* any-chars)
-           "."
-           (list '* any-chars)
-           'eos)))
+  (concat "\\`[" nixos--id-chars "]+\\.[" nixos--id-chars "]*\\'")
   "Regexp matching a dotted NixOS option or package identifier.
 Must contain at least one dot and match Nix identifier rules.")
 
@@ -2088,15 +2081,14 @@ identifier like \"services.postgresql.enable\"."
   "Return the bounds of a NixOS option reference around point."
   (when (derived-mode-p 'nix-mode)
     (let* ((p (point))
-           (id-chars (concat nixos--id-chars))
            start end)
       (save-excursion
         ;; Scan backward to the start.
-        (skip-chars-backward id-chars)
+        (skip-chars-backward nixos--id-chars)
         (setq start (point))
         ;; Scan forward to the end.
         (goto-char p)
-        (skip-chars-forward id-chars)
+        (skip-chars-forward nixos--id-chars)
         (setq end (point))
         (when (and (> end start)
                    (string-match-p nixos--dotted-identifier-re
