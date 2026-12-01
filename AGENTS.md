@@ -5,7 +5,7 @@
 `nixos.el` is an Emacs package that browses NixOS options, Nix packages and
 Nix flake outputs.  It serves `completing-read` and `tabulated-list-mode`
 front ends, and it renders details as `magit-section` trees.  Two opt-in
-layers add Org links and Evil bindings.  Emacs 30.1 is the floor.  The
+layers add Org links and Evil bindings.  Emacs 31.1 is the floor.  The
 license is AGPL3+, and the package is named `nixos`.
 
 The user-facing feature list, the key tables and the short-display behavior
@@ -163,7 +163,7 @@ marks it with an overlay.
 
 | Dependency | Required | Why |
 |---|---|---|
-| Emacs 30.1 | yes | `json-parse-buffer`, `defvar-keymap`, `with-memoization` |
+| Emacs 31.1 | yes | the Emacs the build, lint gate and ERT phase run on. `json-parse-buffer`, `defvar-keymap` and `with-memoization` are the newest APIs the code uses. |
 | magit-section | yes | the detail buffers are its section trees |
 | nix-mode | yes, install only | `nix-instantiate-executable` and `nix-executable`.  Every runtime use guards on `boundp` |
 | nix CLI | optional | `nix flake show` and `nix flake metadata` |
