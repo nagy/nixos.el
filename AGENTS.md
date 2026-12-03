@@ -153,8 +153,9 @@ marks it with an overlay.
   section type)`, `(oref section value)` and `(oref section hidden)`.  It
   does not read the buffer text.  A fold hides its body, so `search-forward`
   skips it.
-- Mock `nixos--package-meta`, `nixos--call-nix-package-expr` and
-  `nixos--call-nix-url-expr`.  Do not mock `call-process`.
+- Mock `nixos--package-meta`, `nixos--call-nix-package-expr`,
+  `nixos--call-nix-url-expr` and `nixos--call-nix-json`.  Do not mock
+  `call-process`.
 - After an edit, compare `(length (ert-select-tests t t))` with the number
   of `ert-deftest` forms.  A missing parenthesis nests the later tests and
   the suite still passes.  `check-parens` catches it.
@@ -166,7 +167,7 @@ marks it with an overlay.
 | Emacs 31.1 | yes | the Emacs the build, lint gate and ERT phase run on. `json-parse-buffer`, `defvar-keymap` and `with-memoization` are the newest APIs the code uses. |
 | magit-section | yes | the detail buffers are its section trees |
 | nix-mode | yes, install only | `nix-instantiate-executable` and `nix-executable`.  Every runtime use guards on `boundp` |
-| nix CLI | optional | `nix flake show` and `nix flake metadata` |
+| nix CLI | optional | `nix flake show`, `nix flake metadata` and the `nix eval` of `nixos-flake-package-paths` |
 | org-mode | optional | `ol-nixos.el` |
 | evil | optional | `evil-nixos.el` |
 | tired | optional | `tired-shorten-path` in `nixos--display-path` |

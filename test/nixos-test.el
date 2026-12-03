@@ -56,6 +56,21 @@ converted to strings by stripping the leading colon."
 
 (defalias 'nixos-test--packages-hash #'nixos-test--options-hash)
 
+(defun nixos-test--flake-package-json (&rest pairs)
+  "Return the parsed flake package JSON built from PAIRS.
+PAIRS alternate a package name and its store path, where a nil path
+marks a package that failed to evaluate."
+  (let ((table (make-hash-table :test 'equal)))
+    (cl-loop for (name path) on pairs by #'cddr
+             do (puthash name
+                         (let ((inner (make-hash-table :test 'equal)))
+                           (if path
+                               (puthash "path" path inner)
+                             (puthash "failed" t inner))
+                           inner)
+                         table))
+    table))
+
 (defmacro nixos-test--with-options (options &rest body)
   "Bind OPTIONS to `nixos--options-cache' while BODY runs."
   (declare (indent 1))
@@ -2775,6 +2790,65 @@ claims a search."
         (should (consp result))
         (should-not (car result))
         (should (stringp (cdr result)))))))
+
+(ert-deftest nixos-system-reads-system-configuration ()
+  "`nixos-system' maps the Emacs system configuration to a Nix name."
+  (let ((system-configuration "x86_64-pc-linux-gnu"))
+    (should (equal (nixos-system) "x86_64-linux")))
+  (let ((system-configuration "aarch64-apple-darwin24.0.0"))
+    (should (equal (nixos-system) "aarch64-darwin")))
+  (let ((system-configuration "mips-weird-plan9"))
+    (should-error (nixos-system) :type 'user-error)))
+
+(ert-deftest nixos-flake-package-table-reads-paths-and-failures ()
+  "The package table maps a failed package to nil."
+  (let ((table (nixos--flake-package-table
+                (nixos-test--flake-package-json
+                 "hello" "/nix/store/aaaa-hello"
+                 "tree" nil))))
+    (should (hash-table-p table))
+    (should (equal (gethash "hello" table) "/nix/store/aaaa-hello"))
+    (should (hash-table-contains-p "tree" table))
+    (should-not (gethash "tree" table)))
+  (should (hash-table-p (nixos--flake-package-table nil))))
+
+(ert-deftest nixos-flake-package-paths-asks-for-the-system ()
+  "The caller names the flake, the system and the expression."
+  (let ((args nil))
+    (cl-letf (((symbol-function 'nixos--call-nix-json)
+               (lambda (arguments)
+                 (setq args arguments)
+                 (cons (nixos-test--flake-package-json
+                        "hello" "/nix/store/aaaa-hello")
+                       ""))))
+      (let ((result (nixos-flake-package-paths "/tmp/flake" "aarch64-linux")))
+        (should (member "/tmp/flake#packages.aarch64-linux" args))
+        (should (member "--apply" args))
+        (should (equal (car (last args)) nixos--flake-package-paths-expr))
+        (should (gethash "hello" (car result)))
+        (should (equal (cdr result) ""))))))
+
+(ert-deftest nixos-flake-package-paths-wraps-a-whole-flake-failure ()
+  "A flake without packages answers an empty table and the stderr."
+  (cl-letf (((symbol-function 'nixos--call-nix-json)
+             (lambda (_arguments) (cons nil "error: no packages\n"))))
+    (let ((result (nixos-flake-package-paths "/tmp/flake" "x86_64-linux")))
+      (should (hash-table-p (car result)))
+      (should (= 0 (hash-table-count (car result))))
+      (should (equal (cdr result) "error: no packages\n")))))
+
+(ert-deftest nixos-call-nix-json-reports-unreadable-output ()
+  "A zero exit with no JSON answers (nil . STDERR) instead of signalling."
+  (let ((nix-executable "echo"))
+    (let ((result (nixos--call-nix-json '("hello"))))
+      (should (consp result))
+      (should-not (car result))
+      (should (string-match-p "Cannot read the JSON output" (cdr result))))))
+
+(ert-deftest nixos-flake-package-paths-missing-binary ()
+  "`nixos-flake-package-paths' returns nil when the binary is missing."
+  (let ((nix-executable "definitely-not-a-real-binary-xyz"))
+    (should-not (nixos-flake-package-paths "." "x86_64-linux"))))
 
 (ert-deftest nixos-bookmark-jump-detail-flake ()
   "`nixos--bookmark-jump' detail flake re-displays the cached node."

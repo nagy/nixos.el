@@ -16,6 +16,9 @@ interfaces for browsing NixOS options and Nix packages from Emacs.
 - The package Version column grows to the longest visible version, so
   an unstable suffix stays readable, and entries without a version
   sort last
+- Store path of every package of a flake, without a build
+  (=nixos-flake-package-paths=), for a caller such as tired's flake
+  rows
 - Mouse support (middle button opens a row elsewhere, =mouse-3= menu)
   and export of the visible rows as Markdown (=e m=) or as a Nix list
   of =pkgs= attributes (=e n=)

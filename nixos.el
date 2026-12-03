@@ -1326,30 +1326,9 @@ JSON is the parsed hash table on success; ERROR is the stderr on
 failure.  Returns nil entirely if the `nix' executable is missing.
 REF is passed through `expand-file-name' so a leading `~' resolves
 before `nix' sees it (Nix does not expand `~' in flake refs)."
-  (let ((ref (if (string-prefix-p "~" ref) (expand-file-name ref) ref))
-        (nix-exe (if (and (boundp 'nix-executable)
-                          (stringp nix-executable))
-                     nix-executable
-                   "nix")))
-    (condition-case err
-        (let* ((stderr-file (make-temp-file "nixos-flake-stderr-"))
-               (args (list nix-exe nil (list t stderr-file) nil
-                           "--extra-experimental-features"
-                           "nix-command flakes"
-                           "flake" "show" "--json" ref)))
-          (unwind-protect
-              (with-temp-buffer
-                (let ((exit-code (apply 'call-process args)))
-                  (if (zerop exit-code)
-                      (cons (progn
-                              (goto-char (point-min))
-                              (json-parse-buffer))
-                            "")
-                    (cons nil (with-temp-buffer
-                                (insert-file-contents stderr-file)
-                                (buffer-string))))))
-            (delete-file stderr-file)))
-      (file-missing (ignore err) nil))))
+  (nixos--call-nix-json
+   (list "flake" "show" "--json"
+         (if (string-prefix-p "~" ref) (expand-file-name ref) ref))))
 
 (defun nixos--call-flake-metadata (ref)
   "Run `nix flake metadata --json' for REF, return (DATA . ERROR).
@@ -1358,30 +1337,118 @@ failure.  Returns nil entirely if the `nix' executable is missing.
 Unlike `nixos--call-flake-show', this needs no evaluation and
 provides flake-level fields (description, path, url, revision,
 lastModified, inputs)."
-  (let ((ref (if (string-prefix-p "~" ref) (expand-file-name ref) ref))
-        (nix-exe (if (and (boundp 'nix-executable)
+  (nixos--call-nix-json
+   (list "flake" "metadata" "--json"
+         (if (string-prefix-p "~" ref) (expand-file-name ref) ref))))
+
+(defconst nixos--flake-package-paths-expr
+  "ps: builtins.mapAttrs
+    (name: value:
+      let out = builtins.tryEval
+                  (if builtins.isAttrs value
+                   then (value.outPath or null)
+                   else null);
+          path = if out.success then out.value else null;
+      in if builtins.isString path
+            && builtins.substring 0 11 path == \"/nix/store/\"
+         then { path = path; }
+         else { failed = true; })
+    ps"
+  "Nix expression that reads the store path of every package of a flake.
+The expression maps over the `packages.<system>' set.  The `or'
+default catches the missing `outPath' of an attribute that is no
+derivation, and `builtins.tryEval' catches the throw of one attribute
+alone, so one broken package never drops the others.  An attribute
+that evaluates to no store path fails the same way.  No attribute is
+built.")
+
+(defun nixos--call-nix-json (args)
+  "Run the `nix' executable with ARGS, return (JSON . STDERR).
+JSON is the parsed hash table on success and nil on failure, where
+STDERR holds the error output.  Stderr goes to a temp file, because
+`call-process' kills a buffer that it writes to when the exit code is
+non-zero.  Return nil entirely when the `nix' executable is missing."
+  (let ((nix-exe (if (and (boundp 'nix-executable)
                           (stringp nix-executable))
                      nix-executable
                    "nix")))
     (condition-case err
-        (let* ((stderr-file (make-temp-file "nixos-flake-metadata-stderr-"))
-               (args (list nix-exe nil (list t stderr-file) nil
-                           "--extra-experimental-features"
-                           "nix-command flakes"
-                           "flake" "metadata" "--json" ref)))
+        (let* ((stderr-file (make-temp-file "nixos-nix-stderr-"))
+               (arguments (append (list nix-exe nil (list t stderr-file) nil
+                                        "--extra-experimental-features"
+                                        "nix-command flakes")
+                                  args)))
           (unwind-protect
               (with-temp-buffer
-                (let ((exit-code (apply 'call-process args)))
+                (let ((exit-code (apply #'call-process arguments)))
                   (if (zerop exit-code)
-                      (cons (progn
-                              (goto-char (point-min))
-                              (json-parse-buffer))
-                            "")
+                      (condition-case err
+                          (cons (progn
+                                  (goto-char (point-min))
+                                  (json-parse-buffer))
+                                "")
+                        (error
+                         (cons nil (format "Cannot read the JSON output: %s"
+                                           (error-message-string err)))))
                     (cons nil (with-temp-buffer
                                 (insert-file-contents stderr-file)
                                 (buffer-string))))))
             (delete-file stderr-file)))
       (file-missing (ignore err) nil))))
+
+(defun nixos--flake-package-table (json)
+  "Return the package table of the parsed flake JSON.
+JSON is the output of `nixos--flake-package-paths-expr'.  The answer
+maps a package name to its store path, or to nil when the package
+failed to evaluate."
+  (declare (side-effect-free t))
+  (let ((table (make-hash-table :test 'equal)))
+    (when (hash-table-p json)
+      (maphash (lambda (name value)
+                 (puthash name
+                          (and (hash-table-p value) (gethash "path" value))
+                          table))
+               json))
+    table))
+
+(defun nixos-system ()
+  "Return the Nix system name of this host, such as \"x86_64-linux\".
+Derive the name from `system-configuration', so the answer costs no
+`nix' call.  Signal a `user-error' for a host that Nix names
+otherwise."
+  (declare (side-effect-free t))
+  (let ((arch (car (split-string system-configuration "-")))
+        (os (cond ((string-search "linux" system-configuration) "linux")
+                  ((string-search "darwin" system-configuration) "darwin")
+                  (t (user-error "No Nix system name for %s"
+                                 system-configuration)))))
+    (concat arch "-" os)))
+
+(defun nixos-flake-package-paths (ref &optional system)
+  "Return the store path of every package that flake REF declares.
+REF names a flake as `nix eval' reads one: a directory or a flake
+reference without a fragment.  SYSTEM defaults to `nixos-system'.
+
+The answer is (TABLE . STDERR).  TABLE maps a package name to the
+store path that its build would produce, or to nil for a package that
+failed to evaluate.  STDERR holds the error output of the whole flake,
+and it is empty when TABLE is complete.  A package that throws, that
+holds no `outPath' or that is no derivation fails alone, so one broken
+package never drops the others.
+
+Nothing is built.  The store path of a package that no build reached
+describes no file on the disk yet.  Return nil entirely when the
+`nix' executable is missing."
+  (let ((result
+         (nixos--call-nix-json
+          (list "eval" "--json" "--no-write-lock-file"
+                (concat (if (string-prefix-p "~" ref)
+                            (expand-file-name ref)
+                          ref)
+                        "#packages." (or system (nixos-system)))
+                "--apply" nixos--flake-package-paths-expr))))
+    (when result
+      (cons (nixos--flake-package-table (car result)) (cdr result)))))
 
 (defvar-keymap nixos-flake-overview-mode-map
   :doc "Keymap for `nixos--display-flake-overview' buffers."
