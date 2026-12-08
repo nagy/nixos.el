@@ -2993,6 +2993,29 @@ that names a node carries that node's source."
     (should (equal (nixos--flake-input-tree nodes "root")
                    '(("systems" follows "outer/inner"))))))
 
+(ert-deftest nixos-flake-input-sources-align ()
+  "The sources of a flake input tree start in one column.
+The column counts the indent of a nested node, and a node that
+follows another input carries no source."
+  (let ((tree '(("common" "https://example.com/common")
+                ("flake-parts" "https://example.com/flake-parts"
+                 ("nixpkgs-lib" "https://example.com/lib"))
+                ("treefmt-nix" "https://example.com/treefmt"
+                 ("nixpkgs" follows "nixpkgs")))))
+    (with-temp-buffer
+      (nixos-browse-mode)
+      (setq-local nixos--browse-data (list :inputs tree))
+      (let ((inhibit-read-only t))
+        (nixos-insert-flake-inputs))
+      (let ((column (1+ (+ 2 (string-width "nixpkgs-lib:"))))
+            (columns nil))
+        (goto-char (point-min))
+        (while (search-forward "https://example.com" nil t)
+          (push (save-excursion (goto-char (match-beginning 0))
+                                (current-column))
+                columns))
+        (should (equal columns (make-list 4 column)))))))
+
 (ert-deftest nixos-display-flake-overview ()
   "`nixos--display-flake-overview' lists outputs and flake metadata."
   (let* ((cache (make-hash-table :test 'equal))

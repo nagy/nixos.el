@@ -970,26 +970,58 @@ plus one space, so every value starts on the same column."
     ;; The input tree can run long, so it folds.
     (magit-insert-section (nixos-group "Inputs")
       (nixos--insert-group-heading "Inputs" (length nodes))
-      (nixos-insert-flake-input-nodes nodes "" 0))))
+      (nixos-insert-flake-input-nodes
+       nodes "" 0 (1+ (nixos--flake-input-column nodes 0))))))
 
-(defun nixos-insert-flake-input-nodes (nodes path depth)
+(defun nixos--flake-input-label (node)
+  "Return the label NODE puts before its source, or nil for none.
+A node of the form (NAME follows TEXT) carries no source."
+  (let ((source (cadr node)))
+    (if (eq source 'follows)
+        nil
+      (concat (car node) (and source ":")))))
+
+(defun nixos--flake-input-column (nodes depth)
+  "Return the column after the widest label of NODES at DEPTH.
+The column counts the indent, so a caller pads a label of a node at
+DEPTH by the column less that indent, and every source of the tree
+starts on the same column."
+  (let ((column 0))
+    (dolist (node nodes column)
+      (when-let* ((label (nixos--flake-input-label node)))
+        (setq column (max column (+ (* 2 depth) (string-width label)))))
+      (unless (eq (cadr node) 'follows)
+        (setq column (max column
+                          (nixos--flake-input-column (cddr node) (1+ depth))))))))
+
+(defun nixos-insert-flake-input-nodes (nodes path depth &optional column)
   "Insert the flake input NODES under section PATH at DEPTH.
-Each node is (NAME SOURCE CHILDREN...), and a node that follows
-another input is (NAME follows TEXT).  The value of a section is the
-full path of its node, so a fold survives a render."
-  (dolist (node nodes)
-    (let* ((name (car node))
-           (source (cadr node))
-           (identity (if (string-empty-p path) name (concat path "/" name))))
-      (magit-insert-section (nixos-input identity)
-        (magit-insert-heading
-         (nixos--node-heading
-          (concat (make-string (* 2 depth) ?\s)
-                  (if (eq source 'follows)
-                      (format "%s follows input '%s'" name (nth 2 node))
-                    (if source (concat name ": " source) name)))))
-        (unless (eq source 'follows)
-          (nixos-insert-flake-input-nodes (cddr node) identity (1+ depth)))))))
+COLUMN defaults to the widest label of NODES plus a space.  A caller
+that inserts a whole tree passes the column of the tree, so the
+sources of every level line up.  Each node is (NAME SOURCE
+CHILDREN...), and a node that follows another input is (NAME follows
+TEXT).  The value of a section is the full path of its node, so a
+fold survives a render."
+  (let ((column (or column (1+ (nixos--flake-input-column nodes depth)))))
+    (dolist (node nodes)
+      (let* ((name (car node))
+             (source (cadr node))
+             (identity (if (string-empty-p path) name (concat path "/" name))))
+        (magit-insert-section (nixos-input identity)
+          (magit-insert-heading
+           (nixos--node-heading
+            (concat (make-string (* 2 depth) ?\s)
+                    (cond ((eq source 'follows)
+                           (format "%s follows input '%s'" name (nth 2 node)))
+                          (source (concat
+                                   (format (format "%%-%ds"
+                                                   (- column (* 2 depth)))
+                                           (concat name ":"))
+                                   source))
+                          (t name)))))
+          (unless (eq source 'follows)
+            (nixos-insert-flake-input-nodes (cddr node) identity (1+ depth)
+                                            column)))))))
 
 (defun nixos-insert-flake-outputs ()
   "Insert the Outputs section of a flake overview buffer."
