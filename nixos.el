@@ -240,7 +240,7 @@ shape of an entry."
 ;;; Faces
 
 (defface nixos-package-name
-  '((t :inherit (package-name bold) :height 1.2))
+  '((t :inherit (package-name bold)))
   "Face for option and package names in nixos detail buffers.
 Inherits from `package-name' when available, otherwise `bold'."
   :group 'nixos)
@@ -707,11 +707,9 @@ number goes in before the children exist, so no position shifts."
 
 (defun nixos--insert-title (label &rest parts)
   "Insert the title section with imenu LABEL and heading PARTS.
-PARTS are strings that carry their own face.  A blank line follows
-the title, so the title reads as the header of the fields below it."
+PARTS are strings that carry their own face."
   (magit-insert-section (nixos-title label)
-    (magit-insert-heading (apply #'concat parts)))
-  (insert "\n"))
+    (magit-insert-heading (apply #'concat parts))))
 
 (defun nixos--render (type hook)
   "Render the current browse buffer as a tree of TYPE sections.

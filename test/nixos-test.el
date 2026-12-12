@@ -2275,6 +2275,22 @@ Tired is optional, so a stub stands in for `tired-shorten-path'."
           (should (equal nixos--browse-out-path "/nix/store/abc-htop")))
         (kill-buffer browse-buf)))))
 
+(ert-deftest nixos-package-title-sits-flush-against-the-fields ()
+  "The package title takes no blank line between it and the fields."
+  (let ((meta (make-hash-table :test 'equal))
+        (browse-buf nil))
+    (puthash "version" "3.0" meta)
+    (let ((info (list (cons 'meta meta)
+                      (cons 'outPath "/nix/store/abc-htop"))))
+      (cl-letf (((symbol-function 'pop-to-buffer)
+                 (lambda (buf &optional _action)
+                   (setq browse-buf buf)
+                   (set-buffer buf))))
+        (nixos--display-package "htop" info)
+        (with-current-buffer browse-buf
+          (should (string-match-p "htop\nStore path:" (buffer-string))))
+        (kill-buffer browse-buf)))))
+
 (ert-deftest nixos-flake-metadata-shortens-the-source-path ()
   "The `Path:' field shortens, and the metadata keeps the real path."
   (let ((meta (make-hash-table :test 'equal)))
