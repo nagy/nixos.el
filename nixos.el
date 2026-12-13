@@ -822,11 +822,8 @@ flake holds one section per output and the menu would flood."
         (when (and repo (stringp repo) (not (string-empty-p repo)))
           (nixos--link "Repository:" repo)))
       (when (and position (stringp position) (not (string-empty-p position)))
-        ;; A position is long, so it takes a line of its own.
+        ;; The position takes a line of its own, so it carries no label.
         (magit-insert-section (nixos-field "Position")
-          (insert (nixos--propertize (nixos--field-label "Position:")
-                                     'nixos-field-label)
-                  "\n")
           (insert-text-button (nixos--display-position position)
                               'action (lambda (_) (find-file-at-point position))
                               'follow-link t

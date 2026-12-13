@@ -2120,6 +2120,24 @@ flake reference expands to its web URL."
     (should (equal (get-text-property 0 'nixos-path text)
                    "/nix/store/abc-source/pkg/default.nix"))))
 
+(ert-deftest nixos-package-position-takes-one-line ()
+  "The Position field prints the position alone, without a label."
+  (with-temp-buffer
+    (nixos-browse-mode)
+    (nixos--browse-setup 'package "htop" nil nil "/src/pkg/package.nix:88")
+    (setq-local nixos--browse-data
+                (list (cons 'meta (make-hash-table :test 'equal))
+                      (cons 'position "/src/pkg/package.nix:88")))
+    (let ((inhibit-read-only t))
+      (nixos-insert-package-fields))
+    (should-not (string-match-p "Position:" (buffer-string)))
+    (goto-char (point-min))
+    (search-forward "package.nix:88")
+    (let ((section (magit-current-section)))
+      (should (eq (oref section type) 'nixos-field))
+      (should (equal (oref section value) "Position"))
+      (should (= (line-beginning-position) (oref section start))))))
+
 (ert-deftest nixos-browse-mode-provides-thing-at-point ()
   "`thing-at-point' reaches the real URL and the real path."
   (cl-letf (((symbol-function 'buffer-url-pretty-print)
