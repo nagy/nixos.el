@@ -146,8 +146,8 @@ entry on search.nixos.org."
                       ("o" . nixos-browse-table-other-window)
                       ("w" . nixos-browse-table-copy-name)
                       ("e" . ,nixos-browse-table-export-map)
-                      ("{" . nixos--browse-table-narrow-column)
-                      ("}" . nixos--browse-table-resize-column)
+                      ("{" . list-mode-narrow-column)
+                      ("}" . list-mode-widen-column)
                       ("b" . ,search-url)))
   keymap)
 

@@ -21,7 +21,7 @@
 ;; Version: 0.1.0
 ;; Keywords: tools, unix
 ;; URL: https://github.com/nagy/nixos.el
-;; Package-Requires: ((emacs "31.1") (magit-section "3.0.0") (nix-mode "0"))
+;; Package-Requires: ((emacs "31.1") (list-mode "0.1.0") (magit-section "3.0.0") (nix-mode "0"))
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;;; Commentary:
@@ -55,8 +55,8 @@
 ;;     bookmark support and a `b' key to open search.nixos.org.
 ;;
 ;;   - Browse tables: `nixos-browse-options' / `nixos-browse-packages'
-;;     display sortable `tabulated-list-mode' tables with refresh
-;;     (`g'), bookmark support, and Embark export targets.
+;;     display sortable `list-mode' tables with refresh (`g'),
+;;     bookmark support, and Embark export targets.
 ;;
 ;;   - `thingatpt' integration: in `nix-mode' buffers, point on a
 ;;     dotted identifier like `services.foo.enable' yields it via
@@ -79,8 +79,8 @@
 
 (require 'json)
 (require 'goto-addr)
+(require 'list-mode)
 (require 'magit-section)
-(require 'tabulated-list)
 (require 'thingatpt)
 (require 'cl-lib)
 
@@ -159,24 +159,18 @@ this option for one call."
   :type '(choice (const :tag "Selected window" nil) function)
   :group 'nixos)
 
-(defcustom nixos-browse-table-name-min-width 20
-  "Smallest name column width of a narrow table buffer.
-The table shrinks its columns when the window cannot hold them, and
-the name column stops here."
+(defcustom nixos-browse-table-name-min-width 40
+  "Narrowest name column of a browse table.
+The fit shrinks the columns when the window cannot hold them, and
+the column that names the row never goes below this width."
   :type 'integer
   :group 'nixos)
 
 (defcustom nixos-browse-table-description-min-width 30
-  "Width that the last table column keeps when the columns shrink.
-The last column takes the remaining space, so this value decides
-how much the columns before it must give up."
-  :type 'integer
-  :group 'nixos)
-
-(defcustom nixos-browse-table-version-max-width 28
-  "Widest Version column of a package table.
-The column grows to the longest visible version, up to this width,
-so an unstable suffix stays readable."
+  "Narrowest description column of a browse table.
+The last column of a table takes the space that the others leave,
+so this value decides how much the description keeps when the
+window is narrow."
   :type 'integer
   :group 'nixos)
 
@@ -1965,36 +1959,17 @@ Intended for use as `bookmark-make-record-function' in
     `(,(format "NixOS %s: %s" label (or name-prefix "all"))
       (type . ,type)
       (name-prefix . ,name-prefix)
-      (sort-key . ,tabulated-list-sort-key)
-      (widths . ,(nixos--browse-table-column-widths))
+      (sort-key . ,(list-mode-sort-key))
       (handler . nixos--bookmark-jump))))
 
 (defun nixos--browse-table-restore-state (bookmark)
-  "Restore the sort key and column widths that BOOKMARK holds.
-A sort key that names no column and a width list that does not
-match the table are ignored, so an old bookmark still opens.
-Restoring a saved width makes it the width that a later fit starts
-from.  The table reprints only when a value lands."
-  (let ((sort-key (alist-get 'sort-key bookmark))
-        (widths (alist-get 'widths bookmark))
-        (columns (append tabulated-list-format nil))
-        (restored nil))
-    (when (derived-mode-p 'tabulated-list-mode)
-      (when (and (consp sort-key)
-                 (member (car sort-key) (mapcar #'car columns)))
-        (setq tabulated-list-sort-key (cons (car sort-key) (cdr sort-key))
-              restored t))
-      (when (and (listp widths)
-                 (cl-every #'integerp widths)
-                 (= (length widths) (length columns)))
-        (setq tabulated-list-format
-              (nixos--browse-table-format-widths
-               tabulated-list-format widths)
-              restored t)
-        (setq-local nixos--browse-table-canonical-widths widths))
-      (when restored
-        (tabulated-list-init-header)
-        (tabulated-list-print t)))))
+  "Restore the sort key that BOOKMARK holds.
+A sort key that names no sortable column is ignored, so an old
+bookmark still opens.  The table reprints only when the sort lands."
+  (let ((sort-key (alist-get 'sort-key bookmark)))
+    (when (and (derived-mode-p 'list-mode) (assq 'sort-key bookmark))
+      (ignore-errors
+        (list-mode-set-sort (car-safe sort-key) (cdr-safe sort-key))))))
 
 (defun nixos--bookmark-make-record ()
   "Create a bookmark record for the current browse buffer.
@@ -2223,75 +2198,59 @@ the buffer with the original name.")
 (put 'nixos--browse-name-prefix 'permanent-local t)
 
 
-;;; Browse table helpers
+;;; Browse table rows
 
 (defconst nixos--browse-table-mouse-help
   "mouse-2: open in another window, mouse-3: menu"
   "Help text that every table row carries.")
 
-(defvar-local nixos--browse-table-visit-function nil
-  "Function that displays the detail buffer of one table entry.
-`nixos-option' for an option table, `nixos-package' for a package
-table.  The table modes set it.")
+(cl-defstruct (nixos-table-row (:include list-row))
+  "One row of a nixos browse table.
+NAME is the entry name, which is also the row key and the first
+cell.  CELLS holds the printed cells, the name first.  VISIT is the
+command that opens the detail buffer of the row."
+  name
+  cells
+  visit)
+
+(cl-defmethod list-row-key ((row nixos-table-row))
+  "Return the key of ROW, which is its name."
+  (nixos-table-row-name row))
+
+(cl-defmethod list-row-cells ((row nixos-table-row) _columns)
+  "Return the cells of ROW."
+  (nixos-table-row-cells row))
+
+(cl-defmethod list-row-visit ((row nixos-table-row))
+  "Display the detail buffer of ROW."
+  (funcall (nixos-table-row-visit row) (nixos-table-row-name row)))
+
+(cl-defmethod list-row-help-echo ((_row nixos-table-row))
+  "Return the mouse help that every nixos table row carries."
+  nixos--browse-table-mouse-help)
+
+(cl-defmethod list-row-mouse-face ((_row nixos-table-row))
+  "Return the face that marks the name cell of a nixos table row."
+  'highlight)
 
 (defvar-local nixos--browse-table-type nil
   "Type of the entries in this table buffer: `option' or `package'.
 The table modes set it, and the export commands read it.")
 
-(defvar-local nixos--browse-table-entries-function nil
-  "Function that builds `tabulated-list-entries' for this buffer.
-It takes the buffer-local name-list filter, so a reload keeps the
-filter.  The table modes set it.")
+(defvar-local nixos--browse-table-rows-function nil
+  "Function that builds the rows of this buffer.
+It takes the buffer-local name-list filter, so a refresh keeps the
+filter, and it answers a list of `nixos-table-row'.  The table modes
+set it.")
 
-(defvar-local nixos--browse-table-canonical-widths nil
-  "Column widths that the table mode declares, before any window fit.
-A fit starts from these widths, so a wide window gets them back
-and a manual resize is undone by the next fit.  A bookmark may
-replace them with the widths that it saved.")
-
-(defvar-local nixos--browse-table-declared-widths nil
-  "Column widths of the table mode itself.
-Neither a fit nor a bookmark changes this list, so it stays the
-source for a width function.")
-
-(defvar-local nixos--browse-table-width-function nil
-  "Function that widens declared columns to their content.
-It takes the entry list and the declared widths, and returns the
-widths that a fit starts from.")
-
-(defvar-local nixos--browse-table-fit-timer nil
-  "Pending timer that refits this table after a window resize.")
-
-(defvar-local nixos--browse-table-last-entries nil
-  "Entries of the last reload of this table, before a print.
-A print sorts `tabulated-list-entries' in place, so the reload
-keeps a copy of its own order.  A revert compares the two lists
-and skips the print when the entries did not change.")
-
-(defun nixos--browse-table-reload ()
-  "Rebuild `tabulated-list-entries' from the buffer-local filter.
-The `tabulated-list-revert-hook' of a table buffer calls this, so
-`g' keeps the filter.  The function also records the order that
-it built, for the change test of `nixos--browse-table-revert'."
-  (when nixos--browse-table-entries-function
-    (setq tabulated-list-entries
-          (funcall nixos--browse-table-entries-function
-                   nixos--browse-name-list))
-    (setq nixos--browse-table-last-entries
-          (copy-sequence tabulated-list-entries))))
-
-(defun nixos--browse-table-revert (&rest _ignored)
-  "Reload the table and reprint it only when the entries changed.
-`tabulated-list-revert', the default `revert-buffer-function',
-always reprints, which erases the point, the tags and the group
-headers of a table whose data did not change.  A cache refresh
-that adds an entry changes the list, so the print happens then."
-  (unless (derived-mode-p 'tabulated-list-mode)
-    (error "The current buffer is not a Tabulated List mode"))
-  (let ((entries nixos--browse-table-last-entries))
-    (run-hooks 'tabulated-list-revert-hook)
-    (unless (equal entries nixos--browse-table-last-entries)
-      (tabulated-list-print t))))
+(defun nixos--browse-table-refresh ()
+  "Read the rows of this table from its filter and print them.
+`revert-buffer' reaches this through `list-mode-refresh-function',
+so `g' keeps the filter.  A list of rows that compares `equal' to
+the printed one reprints nothing."
+  (when nixos--browse-table-rows-function
+    (list-mode-set-rows
+     (funcall nixos--browse-table-rows-function nixos--browse-name-list))))
 
 (defconst nixos--option-group-other "(top level)"
   "Group title for an option name without a dot.")
@@ -2309,7 +2268,8 @@ lands under \"services\".  A name without a dot gets its own group."
   "Split ENTRIES into the groups of variable `tabulated-list-groups'.
 ENTRIES has the shape of `tabulated-list-entries'.  GROUP-FUNCTION
 takes an entry ID and returns a group name.  Groups follow group
-name order, and `tabulated-list-print' sorts each group on its own."
+name order, and the entries of a group keep the order of the walk,
+which already sorted them."
   (declare (pure t) (side-effect-free t))
   (let ((buckets (make-hash-table :test #'equal))
         names)
@@ -2332,40 +2292,18 @@ A cell holds a string or a cons of a label and button properties."
         ((consp cell) (format "%s" (car cell)))
         (t "")))
 
-(defun nixos--browse-table-longest-cell (entries column)
-  "Return the width of the widest ENTRIES cell of COLUMN.
-ENTRIES has the shape of `tabulated-list-entries'."
-  (declare (pure t) (side-effect-free t))
-  (let ((longest 0))
-    (dolist (entry entries longest)
-      (setq longest
-            (max longest
-                 (string-width
-                  (nixos--browse-table-cell-text
-                   (aref (cadr entry) column))))))))
-
-(defun nixos--package-canonical-widths (entries declared)
-  "Fit the Version column of ENTRIES into DECLARED widths.
-ENTRIES decides how wide the Version column must be, up to
-`nixos-browse-table-version-max-width'.  DECLARED is the base,
-and the header width is the floor, so the label never truncates."
-  (let ((widths (append declared nil)))
-    (setcar (nthcdr 1 widths)
-            (min nixos-browse-table-version-max-width
-                 (max (string-width (car (aref tabulated-list-format 1)))
-                      (nixos--browse-table-longest-cell entries 1))))
-    widths))
-
 (defun nixos--package-version-lessp (a b)
-  "Return non-nil when the version of entry A sorts before entry B.
-A and B have the shape of `tabulated-list-entries'.  The Version
-column compares versions here instead of the strings it prints,
-so \"1.9\" lands before \"1.10\".  An entry without a version sorts
-after one that has a version.  Fall back to `string<' when
-`version<' rejects a value."
+  "Return non-nil when the version of row A sorts before row B.
+The Version column is the second cell of the row, and it compares
+versions here instead of the strings it prints, so \"1.9\" lands
+before \"1.10\".  An entry without a version sorts after one that
+has a version.  Fall back to `string<' when `version<' rejects a
+value."
   (declare (pure t) (side-effect-free t))
-  (let ((a-version (nixos--browse-table-cell-text (aref (cadr a) 1)))
-        (b-version (nixos--browse-table-cell-text (aref (cadr b) 1))))
+  (let ((a-version (nixos--browse-table-cell-text
+                    (aref (nixos-table-row-cells a) 1)))
+        (b-version (nixos--browse-table-cell-text
+                    (aref (nixos-table-row-cells b) 1))))
     (cond ((and (string-empty-p a-version) (string-empty-p b-version)) nil)
           ((string-empty-p a-version) nil)
           ((string-empty-p b-version) t)
@@ -2373,39 +2311,10 @@ after one that has a version.  Fall back to `string<' when
                  (version< a-version b-version)
                (error (string< a-version b-version)))))))
 
-(defun nixos--browse-table-print-entry (id columns)
-  "Print one table row for ID and COLUMNS, then add its mouse help.
-`tabulated-list-print' calls this through `tabulated-list-printer'
-for every entry.  Group header lines bypass it and stay plain.  The
-whole row explains the mouse, and the name cell carries
-`mouse-face', so the pointer highlights the name alone.  ID is nil
-on a row without an entry, and such a row gets no properties.  The
-span of the name counts characters, because a buffer position does,
-and not display columns."
-  (let ((beg (point)))
-    (tabulated-list-print-entry id columns)
-    (when id
-      (let* ((end (1- (point)))
-             (text (nixos--browse-table-cell-text (aref columns 0)))
-             (name-start (+ beg tabulated-list-padding))
-             (name-end (min (+ name-start (length text)) end)))
-        (add-text-properties beg end
-                             (list 'help-echo
-                                   nixos--browse-table-mouse-help))
-        (when (< name-start name-end)
-          (add-text-properties name-start name-end
-                               '(mouse-face highlight)))))))
-
-(defun nixos--browse-table-click-selects-row (&rest _ignored)
-  "Return nil, so one click selects a row and follows no link.
-`tabulated-list-mode-map' binds `follow-link' to `mouse-face', and
-that value turns a click on a marked cell into a `mouse-2' event.
-The name cell carries `mouse-face', so this predicate keeps the
-click from opening a detail buffer.  The middle button opens one."
-  nil)
-
-(defun nixos--browse-table-name-at-event (event)
-  "Return the entry name of the table row under the mouse click EVENT."
+(defun nixos--browse-table-row-at-event (event)
+  "Return the row of the table line under the mouse click EVENT.
+The answer comes from the clicked window, so a click in an option
+table opens an option even when another table holds the selection."
   (let* ((start (event-start event))
          (window (posn-window start))
          (position (posn-point start)))
@@ -2413,200 +2322,66 @@ click from opening a detail buffer.  The middle button opens one."
       (with-current-buffer (window-buffer window)
         (save-excursion
           (goto-char position)
-          (tabulated-list-get-id))))))
+          (list-mode-row-at-point))))))
 
-(defun nixos--browse-table-display (name action)
-  "Display the detail buffer of table entry NAME with display ACTION."
-  (unless (and (derived-mode-p 'tabulated-list-mode)
-               nixos--browse-table-visit-function)
+(defun nixos--browse-table-display (row action)
+  "Display the detail buffer of table ROW with display ACTION."
+  (unless (and (derived-mode-p 'list-mode)
+               nixos--browse-table-rows-function)
     (user-error "Not a nixos table buffer"))
-  (unless name
+  (unless row
     (user-error "No entry on this line"))
   (let ((nixos-display-buffer-action action))
-    (funcall nixos--browse-table-visit-function name)))
+    (list-row-visit row)))
 
 (defun nixos-browse-table-other-window ()
   "Open the detail buffer of the entry at point in another window."
   (interactive)
-  (nixos--browse-table-display (tabulated-list-get-id)
+  (nixos--browse-table-display (list-mode-row-at-point)
                               #'display-buffer-other-window))
 
 (defun nixos-browse-table-other-window-mouse (event)
   "Open the table row under the mouse click EVENT in another window.
-The clicked window decides the entry type, so a click in an option
-table opens an option even when another table holds the selection."
+A click does not select its window, so the command reads the table
+mode of the clicked buffer and not of the current one."
   (interactive "e")
   (let* ((start (event-start event))
-         (window (posn-window start)))
-    (unless (windowp window)
+         (window (posn-window start))
+         (row (nixos--browse-table-row-at-event event)))
+    (unless (and (windowp window) row)
       (user-error "No entry under the mouse"))
     (with-current-buffer (window-buffer window)
-      (nixos--browse-table-display (nixos--browse-table-name-at-event event)
-                                  #'display-buffer-other-window))))
+      (nixos--browse-table-display row #'display-buffer-other-window))))
 
 (defun nixos-browse-table-copy-name ()
   "Copy the name of the table entry at point to the kill ring."
   (interactive)
-  (let ((name (or (tabulated-list-get-id)
+  (let ((name (or (list-mode-key-at-point)
                   (user-error "No entry on this line"))))
     (kill-new name)
     (message "Copied %s" name)))
 
-(defun nixos--browse-table-resize-column (n)
-  "Widen the column under point by N, or narrow it when N is negative.
-`tabulated-list-widen-current-column' reads the entry at point, so
-it signals on a group header line, which holds none.  This wrapper
-reports that case as a user error."
-  (interactive "p")
-  (unless (tabulated-list-get-entry)
-    (user-error "Put point on a row to resize a column"))
-  (tabulated-list-widen-current-column n))
-
-(defun nixos--browse-table-narrow-column (n)
-  "Narrow the column under point by N."
-  (interactive "p")
-  (nixos--browse-table-resize-column (- n)))
-
-(defun nixos--browse-table-column-widths ()
-  "Return the current width of every table column."
-  (mapcar (lambda (column) (nth 1 column))
-          (append tabulated-list-format nil)))
-
-(defun nixos--browse-table-fit-widths (widths budget)
-  "Return WIDTHS shrunk to fit BUDGET columns.
-WIDTHS holds one width per column, and the last column takes the
-remaining space, so `nixos-browse-table-description-min-width'
-bounds its share.  A column before the last shrinks to 8, and the
-name column stops at `nixos-browse-table-name-min-width'.  The
-result keeps every value when the columns already fit."
-  (let* ((last (1- (length widths)))
-         (fitted (append widths nil))
-         (fixed (lambda ()
-                  (let ((total tabulated-list-padding))
-                    (dotimes (index last)
-                      (setq total (+ total (nth index fitted) 1)))
-                    total)))
-         (over (- (+ (funcall fixed)
-                     nixos-browse-table-description-min-width)
-                  budget))
-         (shrink (lambda (index floor)
-                   (when (> over 0)
-                     (let* ((room (max (- (nth index fitted) floor) 0))
-                            (take (min room over)))
-                       (setcar (nthcdr index fitted)
-                               (- (nth index fitted) take))
-                       (setq over (- over take)))))))
-    (let ((index (1- last)))
-      (while (>= index 1)
-        (funcall shrink index 8)
-        (setq index (1- index))))
-    (when (> last 0)
-      (funcall shrink 0 nixos-browse-table-name-min-width))
-    fitted))
-
-(defun nixos--browse-table-format-widths (format widths)
-  "Return a copy of FORMAT with the widths of WIDTHS.
-`tabulated-list-format' may share constant lists across buffers, so
-copy a column before it changes."
-  (declare (pure t) (side-effect-free t))
-  (apply #'vector
-         (cl-mapcar (lambda (column width)
-                      (let ((copy (copy-sequence column)))
-                        (setcar (cdr copy) width)
-                        copy))
-                    (append format nil)
-                    widths)))
-
-(defun nixos--browse-table-fit (window)
-  "Return a `tabulated-list-format' that fits WINDOW, or nil.
-The fit starts from `nixos--browse-table-canonical-widths', so a
-resize in either direction reaches the right widths.  Return nil
-when the current widths already equal the fitted ones."
-  (when (and (windowp window) nixos--browse-table-canonical-widths)
-    (let* ((current (mapcar (lambda (column) (nth 1 column))
-                            (append tabulated-list-format nil)))
-           (target (nixos--browse-table-fit-widths
-                    nixos--browse-table-canonical-widths
-                    (window-width window))))
-      (unless (equal target current)
-        (nixos--browse-table-format-widths tabulated-list-format target)))))
-
-(defun nixos--browse-table-base-widths ()
-  "Return the widths that a fit starts from.
-A mode may widen a declared column to its content through
-`nixos--browse-table-width-function', which takes the entry list
-and the declared widths."
-  (let ((declared (or nixos--browse-table-declared-widths
-                      nixos--browse-table-canonical-widths
-                      (nixos--browse-table-column-widths))))
-    (if nixos--browse-table-width-function
-        (funcall nixos--browse-table-width-function
-                 tabulated-list-entries declared)
-      declared)))
-
-(defun nixos--browse-table-fit-format ()
-  "Fit `tabulated-list-format' to the selected window, without a reprint.
-The browse command runs this before its first print, because that
-print lands in the selected window.  The fit also refreshes the
-base widths, so a content-fitted column follows the visible rows."
-  (setq-local nixos--browse-table-canonical-widths
-              (nixos--browse-table-base-widths))
-  (when-let* ((fitted (nixos--browse-table-fit (selected-window))))
-    (setq tabulated-list-format fitted)
-    (tabulated-list-init-header)))
-
-(defun nixos--browse-table-refit (window)
-  "Fit the columns of WINDOW to WINDOW, and reprint on a change."
-  (when (and (window-live-p window)
-             (buffer-live-p (window-buffer window)))
-    (with-current-buffer (window-buffer window)
-      (setq nixos--browse-table-fit-timer nil)
-      (when-let* ((fitted (nixos--browse-table-fit window)))
-        (setq tabulated-list-format fitted)
-        (tabulated-list-init-header)
-        (tabulated-list-print t)))))
-
-(defun nixos--browse-table-schedule-refit (buffer window)
-  "Refit BUFFER for WINDOW after the current redisplay.
-Redisplay runs the window size hook, so the reprint waits for a
-timer.  One pending timer per buffer is enough."
-  (when (and (buffer-live-p buffer)
-             (not (timerp (buffer-local-value
-                           'nixos--browse-table-fit-timer buffer))))
-    (with-current-buffer buffer
-      (setq nixos--browse-table-fit-timer
-            (run-at-time 0 nil #'nixos--browse-table-refit window)))))
-
-(defun nixos--browse-table-cancel-fit ()
-  "Cancel a pending resize refit of the current table buffer."
-  (when (timerp nixos--browse-table-fit-timer)
-    (cancel-timer nixos--browse-table-fit-timer)
-    (setq nixos--browse-table-fit-timer nil)))
-
-(defun nixos--browse-table-window-size-changed (frame)
-  "Refit the nixos tables shown in the windows of FRAME.
-A resize changes the space that the last column needs, and the
-other columns give way when the window is too narrow."
-  (dolist (window (window-list frame 'nomini))
-    (when (buffer-local-value 'nixos--browse-table-canonical-widths
-                              (window-buffer window))
-      (nixos--browse-table-schedule-refit (window-buffer window) window))))
-
-(add-hook 'window-size-change-functions
-          #'nixos--browse-table-window-size-changed)
-
 (defun nixos--browse-table-rows ()
-  "Return the rows of the current table buffer in display order.
-Each row is a cons of its entry ID and its column vector.  A group
-header line holds no entry, so it adds no row."
-  (save-excursion
-    (goto-char (point-min))
-    (let (rows)
-      (while (not (eobp))
-        (when-let* ((columns (tabulated-list-get-entry)))
-          (push (cons (tabulated-list-get-id) columns) rows))
-        (forward-line 1))
-      (nreverse rows))))
+  "Return the printed rows of this table in display order.
+Each row is a cons of its name and its cells, the name first, so an
+export reads the name alone or every cell.  A group header line holds
+no key, so it adds no row, and the order is the one on screen: the
+walk sorts the rows, then the variable `tabulated-list-groups'
+regroups them for the print."
+  (let ((row-of (make-hash-table :test #'equal)))
+    (dolist (printed (list-mode-visible-rows))
+      (let ((row (car printed)))
+        (puthash (list-row-key row) row row-of)))
+    (save-excursion
+      (goto-char (point-min))
+      (let (rows)
+        (while (not (eobp))
+          (when-let* ((row (gethash (tabulated-list-get-id) row-of)))
+            (push (cons (nixos-table-row-name row)
+                        (nixos-table-row-cells row))
+                  rows))
+          (forward-line 1))
+        (nreverse rows)))))
 
 (defun nixos--export-cell (cell)
   "Return table CELL as one line of plain text.
@@ -2700,7 +2475,7 @@ A repeat export of the same format and table reuses the buffer."
   "Export the visible table rows to a read-only Markdown buffer.
 The export follows the current sort, the filter and the groups."
   (interactive)
-  (unless (derived-mode-p 'tabulated-list-mode)
+  (unless (derived-mode-p 'list-mode)
     (user-error "Not a nixos table buffer"))
   (nixos--export-buffer "markdown"
                         (nixos--export-markdown
@@ -2710,7 +2485,7 @@ The export follows the current sort, the filter and the groups."
   "Export the visible package rows as a Nix list below `pkgs'.
 The text pastes into `environment.systemPackages'."
   (interactive)
-  (unless (derived-mode-p 'tabulated-list-mode)
+  (unless (derived-mode-p 'list-mode)
     (user-error "Not a nixos table buffer"))
   (unless (eq nixos--browse-table-type 'package)
     (user-error "Only a package table exports as a Nix list"))
@@ -2743,8 +2518,8 @@ stays.  A table mode adds this function to
   (let* ((start (event-start click))
          (position (posn-point start))
          (buffer (current-buffer))
-         (name (nixos--browse-table-name-at-event click)))
-    (when (and name (derived-mode-p 'tabulated-list-mode))
+         (row (nixos--browse-table-row-at-event click)))
+    (when (and row (derived-mode-p 'list-mode))
       (let ((command (lambda (function)
                        (nixos--browse-table-context-command position buffer
                                                            function))))
@@ -2753,13 +2528,13 @@ stays.  A table mode adds this function to
                 (funcall command
                          (lambda ()
                            (nixos--browse-table-display
-                            name nixos-display-buffer-action)))))
+                            row nixos-display-buffer-action)))))
         (define-key-after menu [nixos-browse-table-open-other-window]
           (list 'menu-item "Open in Other Window"
                 (funcall command
                          (lambda ()
                            (nixos--browse-table-display
-                            name #'display-buffer-other-window)))))
+                            row #'display-buffer-other-window)))))
         (define-key-after menu [nixos-browse-table-copy-name]
           (list 'menu-item "Copy Name"
                 (funcall command #'nixos-browse-table-copy-name)))
@@ -2777,26 +2552,24 @@ stays.  A table mode adds this function to
     menu))
 
 
-;;; Tabulated Browse Mode (shared macro)
+;;; Browse Table Mode (shared macro)
 
 (cl-defmacro nixos--define-browse-mode (type &key mode-label buffer-name
                                              columns sort-key
                                              extract-fields
                                              visit-fn url-fmt cache-fn
-                                             key-fn group-fn width-fn)
-  "Define a tabulated-list browse mode for TYPE (a symbol, e.g. option).
+                                             key-fn group-fn)
+  "Define a list-mode browse table for TYPE (a symbol, e.g. option).
 TYPE names the mode, its keymap, its command and its helper
 functions.  MODE-LABEL is the mode line indicator.  BUFFER-NAME is
 the name of the table buffer.  COLUMNS is the value of
-`tabulated-list-format', and SORT-KEY the initial sort key.
-EXTRACT-FIELDS holds one form per column after the name, and
-VISIT-FN is the command that opens a detail buffer.  URL-FMT is the
-URL template of the search command.  CACHE-FN returns the cache
-hash table, and KEY-FN shortens a cache key to an entry name.
-GROUP-FN, when non-nil, takes an entry ID and returns the group
-name of that entry.  WIDTH-FN, when non-nil, takes the entries and
-the declared column widths and returns the widths that a window
-fit starts from.  Internal use only."
+`list-mode-columns', and SORT-KEY the initial sort key.
+EXTRACT-FIELDS holds one form per cell after the name, and VISIT-FN
+is the command that opens a detail buffer.  URL-FMT is the URL
+template of the search command.  CACHE-FN returns the cache hash
+table, and KEY-FN shortens a cache key to an entry name.  GROUP-FN,
+when non-nil, takes an entry name and returns the group name of
+that entry.  Internal use only."
   (declare (indent 1))
   (let* ((typestr (symbol-name type))
          (mode (intern (format "nixos-browse-%ss-mode" typestr)))
@@ -2804,13 +2577,13 @@ fit starts from.  Internal use only."
          (visit (intern (format "nixos-browse-%ss-visit" typestr)))
          (search-url (intern (format "nixos-browse-%ss-search-url" typestr)))
          (cmd (intern (format "nixos-browse-%ss" typestr)))
-         (entry-fn (intern (format "nixos-browse-%ss--entry" typestr)))
-         (entries-fn (intern (format "nixos-browse-%ss--entries" typestr)))
+         (row-fn (intern (format "nixos-browse-%ss--row" typestr)))
+         (rows-fn (intern (format "nixos-browse-%ss--rows" typestr)))
          (current-name-fn (intern (format "nixos-browse-%ss--current-name" typestr))))
     `(progn
        (defvar-keymap ,mode-map
          :doc ,(format "Keymap for `%s'." mode)
-         :parent tabulated-list-mode-map
+         :parent list-mode-map
          "RET" #',visit
          "o" #'nixos-browse-table-other-window
          "w" #'nixos-browse-table-copy-name
@@ -2818,78 +2591,74 @@ fit starts from.  Internal use only."
          "<remap> <nix-mode>" #'nixos-browse-export-nix
          "<remap> <nix-ts-mode>" #'nixos-browse-export-nix
          "<remap> <markdown-ts-mode>" #'nixos-browse-export-markdown
-         "{" #'nixos--browse-table-narrow-column
-         "}" #'nixos--browse-table-resize-column
+         "<remap> <tabulated-list-sort>" #'list-mode-sort
          "<mouse-2>" #'nixos-browse-table-other-window-mouse
-         "<follow-link>" #'nixos--browse-table-click-selects-row
+         ;; A row of these tables is a leaf, so a toggle only signals.
+         "TAB" #'ignore
+         "<double-mouse-1>" #'ignore
          ,@(if url-fmt
                `("b"   #',search-url)
              nil))
 
-       (define-derived-mode ,mode tabulated-list-mode
+       (define-derived-mode ,mode list-mode
          ,mode-label
          ,(format "Major mode for browsing Nix %s in a sortable table.
 
 \\{%s}" typestr mode-map)
          :interactive nil
-         (setq tabulated-list-format ,columns)
-         (setq tabulated-list-padding 2)
-         (setq tabulated-list-sort-key ',sort-key)
+         (setq-local list-mode-columns ,columns)
+         (setq-local tabulated-list-padding 2)
+         (setq-local list-mode-default-sort-key ',sort-key)
          (setq-local tabulated-list-groups
                      ,(if group-fn
                           `(lambda ()
                              (when nixos-option-groups
                                (nixos--group-entries
-                                (,entries-fn nixos--browse-name-list)
-                                ,group-fn)))
+                                tabulated-list-entries ,group-fn)))
                         nil))
-         (tabulated-list-init-header)
+         (list-mode-init)
          (hl-line-mode 1)
-         (setq-local nixos--browse-table-canonical-widths
-                     (mapcar (lambda (column) (nth 1 column))
-                             (append tabulated-list-format nil)))
-         (setq-local nixos--browse-table-declared-widths
-                     nixos--browse-table-canonical-widths)
-         (setq-local nixos--browse-table-width-function ,width-fn)
-         (setq-local nixos--browse-table-entries-function #',entries-fn)
-         (add-hook 'tabulated-list-revert-hook
-                   #'nixos--browse-table-reload nil t)
-         (setq-local revert-buffer-function #'nixos--browse-table-revert)
-         (add-hook 'kill-buffer-hook
-                   #'nixos--browse-table-cancel-fit nil t)
-         (setq-local tabulated-list-printer
-                     #'nixos--browse-table-print-entry)
-         (setq-local nixos--browse-table-visit-function #',visit-fn)
+         (setq-local nixos--browse-table-rows-function #',rows-fn)
+         (setq-local list-mode-refresh-function #'nixos--browse-table-refresh)
          (setq-local nixos--browse-table-type ',type)
          (setq-local bookmark-make-record-function
                      #'nixos--browse-table-bookmark-make-record)
          (when (boundp 'context-menu-functions)
+           ;; The library's menu offers a row toggle that has nothing to
+           ;; toggle here, and it repeats the visit and refresh items that
+           ;; this menu carries.
+           (remove-hook 'context-menu-functions
+                        #'list-mode-context-menu t)
            (add-hook 'context-menu-functions
                      #'nixos-browse-table-context-menu nil t)))
 
-       (defun ,entry-fn (name data)
-         ,(format "Return a `tabulated-list' entry for %s NAME with DATA." typestr)
-         (list name (vector (nixos--propertize name 'nixos-package-name) ,@extract-fields)))
+       (defun ,row-fn (name data)
+         ,(format "Return a browse table row for %s NAME with DATA." typestr)
+         (make-nixos-table-row
+          :name name
+          :cells (vector (nixos--propertize name 'nixos-package-name)
+                         ,@extract-fields)
+          :visit #',visit-fn))
 
-       (defun ,entries-fn (&optional name-list)
-         ,(format "Generate `tabulated-list-entries' for %s.
-When NAME-LIST is non-nil, only include entries whose names
-appear in the list." typestr)
+       (defun ,rows-fn (&optional name-list)
+         ,(format "Return the rows of the %s table.
+When NAME-LIST is non-nil, only include rows whose names appear in
+the list." typestr)
          (let ((items (,cache-fn))
-               entries)
+               rows)
            (if (= (hash-table-count items) 0)
                (user-error "No %s loaded (check the JSON file)" ,typestr)
              (maphash
               (lambda (raw-key data)
                 (let ((name ,(if key-fn `(funcall ,key-fn raw-key) 'raw-key)))
                   (when (or (null name-list) (member name name-list))
-                    (push (,entry-fn name data) entries))))
+                    (push (,row-fn name data) rows))))
               items)
-             (nreverse entries))))
+             (nreverse rows))))
 
        (defun ,current-name-fn ()
          ,(format "Return the %s name at point, or signal an error." typestr)
-         (or (tabulated-list-get-id)
+         (or (list-mode-key-at-point)
              (user-error "No %s on this line" ,typestr)))
 
        (defun ,visit ()
@@ -2935,18 +2704,30 @@ to filter the view in-place." typestr typestr mode-map visit search-url)
                (setq-local nixos--browse-name-prefix name-prefix)
                (setq-local default-directory
                            (or (nixos--ensure-nixpkgs-root)
-                               default-directory))
-               (nixos--browse-table-reload)
-               (nixos--browse-table-fit-format)
-               (tabulated-list-print))
-             (switch-to-buffer buf)))))))
+                               default-directory)))
+             ;; The first print fits the columns of the selected window,
+             ;; so the buffer takes that window before the rows print.
+             (switch-to-buffer buf)
+             (nixos--browse-table-refresh)))))))
+
+(defun nixos--option-columns ()
+  "Return the columns of the option table.
+The name and the description declare a minimum width, because the
+fit reads the label alone otherwise, and a label of six characters
+would shrink the column that names the row to six.  The type column
+keeps the width of a short type word."
+  (vector (list "Option" 50 t
+                :min-width nixos-browse-table-name-min-width)
+          (list "Type" 20 t :min-width 8)
+          (list "Description" 0 nil
+                :min-width nixos-browse-table-description-min-width)))
 
 ;; Options table
 
 (nixos--define-browse-mode option
   :mode-label "NixOS-Options"
   :buffer-name "*NixOS Options*"
-  :columns [("Option" 50 t) ("Type" 20 t) ("Description" 0 nil)]
+  :columns (nixos--option-columns)
   :sort-key ("Option" . nil)
   :group-fn #'nixos--option-group-name
   :extract-fields ((or (gethash "type" data) "")
@@ -2988,14 +2769,23 @@ Add this alongside `nixos-thing-at-point-setup' in
 
 ;;; Package Browse Mode
 
+(defun nixos--package-columns ()
+  "Return the columns of the package table.
+The name and the description declare a minimum width, and the
+version column keeps the width of a short version, because it sorts
+as a version and not as the text that it prints."
+  (vector (list "Package" 40 t
+                :min-width nixos-browse-table-name-min-width)
+          (list "Version" 15 'nixos--package-version-lessp
+                :right-align t :min-width 8)
+          (list "Description" 0 nil
+                :min-width nixos-browse-table-description-min-width)))
+
 (nixos--define-browse-mode package
   :mode-label "NixOS-Packages"
   :buffer-name "*Nix Packages*"
-  :columns [("Package" 40 t)
-            ("Version" 15 nixos--package-version-lessp :right-align t)
-            ("Description" 0 nil)]
+  :columns (nixos--package-columns)
   :sort-key ("Package" . nil)
-  :width-fn #'nixos--package-canonical-widths
   :extract-fields ((nixos--propertize (or (gethash "version" data) "")
                                       'nixos-version)
                    (nixos--propertize

@@ -1123,51 +1123,50 @@ The metacharacters of the template stay as they are."
 ;;; Tabulated browse mode
 
 (ert-deftest nixos-browse-options-entry ()
-  "`nixos-browse-options--entry' returns a proper tabulated-list entry."
+  "`nixos-browse-options--row' builds the cells of one option."
   (let ((data (make-hash-table :test 'equal)))
     (puthash "type" "boolean" data)
     (puthash "description" "Enable something" data)
-    (let ((entry (nixos-browse-options--entry "services.foo.enable" data)))
-      (should (equal (car entry) "services.foo.enable"))
-      (let ((cols (cadr entry)))
-        (should (equal (aref cols 0) "services.foo.enable"))
-        (should (equal (aref cols 1) "boolean"))
-        (should (equal (aref cols 2) "Enable something"))))))
+    (let ((row (nixos-browse-options--row "services.foo.enable" data)))
+      (should (equal (list-row-key row) "services.foo.enable"))
+      (let ((cells (list-row-cells row nil)))
+        (should (equal (aref cells 0) "services.foo.enable"))
+        (should (equal (aref cells 1) "boolean"))
+        (should (equal (aref cells 2) "Enable something"))))))
 
 (ert-deftest nixos-browse-options-entries ()
-  "`nixos-browse-options--entries' generates entries for all options."
+  "`nixos-browse-options--rows' builds a row for every option."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("services.foo.enable" :type "boolean" :description "Enable foo")
        '("services.bar.enable" :type "string" :description "Set bar"))
-    (let ((entries (nixos-browse-options--entries)))
-      (should (= (length entries) 2))
-      (should (assoc "services.foo.enable" entries))
-      (should (assoc "services.bar.enable" entries)))))
+    (let ((keys (mapcar #'list-row-key (nixos-browse-options--rows))))
+      (should (= (length keys) 2))
+      (should (member "services.foo.enable" keys))
+      (should (member "services.bar.enable" keys)))))
 
 (ert-deftest nixos-browse-options-empty ()
-  "`nixos-browse-options--entries' errors on empty cache."
+  "`nixos-browse-options--rows' errors on empty cache."
   (setq nixos--options-cache (make-hash-table :test 'equal))
-  (should-error (nixos-browse-options--entries)))
+  (should-error (nixos-browse-options--rows)))
 
 (ert-deftest nixos-browse-options-current-name ()
-  "`nixos-browse-options--current-name' returns the entry at point."
-  (cl-letf (((symbol-function 'tabulated-list-get-id)
+  "`nixos-browse-options--current-name' returns the row at point."
+  (cl-letf (((symbol-function 'list-mode-key-at-point)
              (lambda () "services.foo.enable")))
     (should (equal (nixos-browse-options--current-name)
                    "services.foo.enable")))
-  ;; Error case
-  (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () nil)))
+  (cl-letf (((symbol-function 'list-mode-key-at-point) (lambda () nil)))
     (should-error (nixos-browse-options--current-name))))
 
-(ert-deftest nixos-browse-options-entries-loaded ()
-  "Tabulated list entries are properly structured."
+(ert-deftest nixos-browse-options-rows-loaded ()
+  "The rows of a table carry the option names as their keys."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("services.foo.enable" :type "boolean" :description "foo"))
-    (let ((entries (nixos-browse-options--entries)))
-      (should (= (length entries) 1))
-      (should (equal (car (car entries)) "services.foo.enable")))))
+    (let ((rows (nixos-browse-options--rows)))
+      (should (= (length rows) 1))
+      (should (equal (list-row-key (car rows)) "services.foo.enable")))))
 
 
 ;;; Eldoc
@@ -1224,38 +1223,45 @@ The metacharacters of the template stay as they are."
 
 ;;; Package browse mode
 
+(defun nixos-test--package-row (name version &optional description)
+  "Return a package table row of NAME, VERSION and DESCRIPTION."
+  (let ((data (make-hash-table :test 'equal)))
+    (puthash "version" version data)
+    (puthash "description" (or description "") data)
+    (nixos-browse-packages--row name data)))
+
 (ert-deftest nixos-browse-packages-entry ()
-  "`nixos-browse-packages--entry' returns a proper tabulated-list entry."
+  "`nixos-browse-packages--row' builds the cells of one package."
   (let ((data (make-hash-table :test 'equal)))
     (puthash "version" "3.3.0" data)
     (puthash "description" "process viewer" data)
-    (let ((entry (nixos-browse-packages--entry "htop" data)))
-      (should (equal (car entry) "htop"))
-      (let ((cols (cadr entry)))
-        (should (equal (aref cols 0) "htop"))
-        (should (equal (aref cols 1) "3.3.0"))
-        (should (equal (aref cols 2) "process viewer"))))))
+    (let ((row (nixos-browse-packages--row "htop" data)))
+      (should (equal (list-row-key row) "htop"))
+      (let ((cells (list-row-cells row nil)))
+        (should (equal (aref cells 0) "htop"))
+        (should (equal (aref cells 1) "3.3.0"))
+        (should (equal (aref cells 2) "process viewer"))))))
 
 (ert-deftest nixos-browse-packages-entries ()
-  "`nixos-browse-packages--entries' generates entries with short names."
+  "`nixos-browse-packages--rows' generates entries with short names."
   (nixos-test--with-packages
       (nixos-test--packages-hash
        '("legacyPackages.x86_64-linux.htop"
          :pname "htop" :version "3.0" :description "viewer")
        '("legacyPackages.x86_64-linux.neovim"
          :pname "neovim" :version "0.10" :description "editor"))
-    (let ((entries (nixos-browse-packages--entries)))
-      (should (= (length entries) 2))
-      (should (assoc "htop" entries))
-      (should (assoc "neovim" entries)))))
+    (let ((keys (mapcar #'list-row-key (nixos-browse-packages--rows))))
+      (should (= (length keys) 2))
+      (should (member "htop" keys))
+      (should (member "neovim" keys)))))
 
 (ert-deftest nixos-browse-packages-version-sort ()
   "The Version column compares versions, not printed strings."
   (with-temp-buffer
     (nixos-browse-packages-mode)
     (let ((sorter (nth 2 (aref tabulated-list-format 1)))
-          (older '("a" ["a" "1.9" ""]))
-          (newer '("b" ["b" "1.10" ""])))
+          (older (nixos-test--package-row "a" "1.9"))
+          (newer (nixos-test--package-row "b" "1.10")))
       (should (functionp sorter))
       (should (funcall sorter older newer))
       (should-not (funcall sorter newer older)))))
@@ -1270,66 +1276,43 @@ The metacharacters of the template stay as they are."
          :pname "new" :version "1.10" :description "newer"))
     (with-temp-buffer
       (nixos-browse-packages-mode)
-      (setq tabulated-list-sort-key '("Version" . nil))
-      (tabulated-list-init-header)
-      (nixos--browse-table-reload)
-      (tabulated-list-print)
+      (nixos--browse-table-refresh)
+      (list-mode-set-sort "Version")
       (goto-char (point-min))
       (should (equal (tabulated-list-get-id) "old"))
       (forward-line 1)
       (should (equal (tabulated-list-get-id) "new")))))
 
 (ert-deftest nixos-browse-packages-filter ()
-  "`nixos-browse-packages--entries' filters by name-list."
+  "`nixos-browse-packages--rows' filters by name-list."
   (nixos-test--with-packages
       (nixos-test--packages-hash
        '("legacyPackages.x86_64-linux.htop"
          :pname "htop" :version "3.0" :description "viewer")
        '("legacyPackages.x86_64-linux.neovim"
          :pname "neovim" :version "0.10" :description "editor"))
-    (let ((entries (nixos-browse-packages--entries '("htop"))))
-      (should (= (length entries) 1))
-      (should (assoc "htop" entries)))))
+    (let ((keys (mapcar #'list-row-key (nixos-browse-packages--rows
+                                        '("htop")))))
+      (should (equal keys '("htop"))))))
 
-(ert-deftest nixos-browse-table-entries-from-filter ()
-  "The table modes build entries from a buffer-local function."
+(ert-deftest nixos-browse-table-refresh-from-filter ()
+  "The table modes build rows from a buffer-local function."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("services.foo.enable" :type "boolean" :description "foo")
        '("services.bar.enable" :type "string" :description "bar"))
     (with-temp-buffer
       (nixos-browse-options-mode)
-      (should (functionp nixos--browse-table-entries-function))
-      (should (memq 'nixos--browse-table-reload
-                    tabulated-list-revert-hook))
-      (should (eq revert-buffer-function #'nixos--browse-table-revert))
-      (nixos--browse-table-reload)
-      (should (= (length tabulated-list-entries) 2))
+      (should (functionp nixos--browse-table-rows-function))
+      (should (eq list-mode-refresh-function #'nixos--browse-table-refresh))
+      (should (eq revert-buffer-function #'list-mode-revert))
+      (nixos--browse-table-refresh)
+      (should (= (length list-mode-rows) 2))
       (setq-local nixos--browse-name-list '("services.foo.enable"))
-      (nixos--browse-table-reload)
-      (should (equal (mapcar #'car tabulated-list-entries)
+      (nixos--browse-table-refresh)
+      (should (equal (mapcar #'list-row-key list-mode-rows)
                      '("services.foo.enable"))))))
 
-(ert-deftest nixos-browse-options-restore-original-order ()
-  "The table keeps the `tabulated-list-sort' restore path working.
-The entries must stay a list for that: `tabulated-list-sort' walks
-it to record the original order."
-  (nixos-test--with-options
-      (nixos-test--options-hash
-       '("services.foo.enable" :type "boolean" :description "foo")
-       '("boot.bar.enable" :type "string" :description "bar"))
-    (let ((nixos-option-groups nil))
-      (with-temp-buffer
-        (nixos-browse-options-mode)
-        (nixos--browse-table-reload)
-        (tabulated-list-print)
-        (goto-char (point-min))
-        (tabulated-list-sort 1)
-        (should (equal (tabulated-list-get-id) "boot.bar.enable"))
-        (tabulated-list-sort -1)
-        (goto-char (point-min))
-        (should (equal (tabulated-list-get-id) "boot.bar.enable"))
-        (should-not tabulated-list-sort-key)))))
 
 (ert-deftest nixos-browse-options-revert-keeps-filter ()
   "`revert-buffer' re-reads the entries and keeps the filter."
@@ -1341,8 +1324,7 @@ it to record the original order."
       (with-temp-buffer
         (nixos-browse-options-mode)
         (setq-local nixos--browse-name-list '("services.foo.enable"))
-        (nixos--browse-table-reload)
-        (tabulated-list-print)
+        (nixos--browse-table-refresh)
         (revert-buffer)
         (goto-char (point-min))
         (should (equal (tabulated-list-get-id) "services.foo.enable"))
@@ -1380,8 +1362,7 @@ it to record the original order."
        '("boot.a.enable" :type "boolean" :description "a"))
     (with-temp-buffer
       (nixos-browse-options-mode)
-      (nixos--browse-table-reload)
-      (tabulated-list-print)
+      (nixos--browse-table-refresh)
       (goto-char (point-min))
       (should (equal (buffer-substring-no-properties
                       (line-beginning-position) (line-end-position))
@@ -1399,21 +1380,39 @@ it to record the original order."
     (let ((nixos-option-groups nil))
       (with-temp-buffer
         (nixos-browse-options-mode)
-        (nixos--browse-table-reload)
-        (tabulated-list-print)
+        (nixos--browse-table-refresh)
         (goto-char (point-min))
         (should (equal (tabulated-list-get-id) "boot.a.enable"))))))
 
 (ert-deftest nixos-browse-options-filter ()
-  "`nixos-browse-options--entries' filters by name-list."
+  "`nixos-browse-options--rows' filters by name-list."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("services.foo.enable" :type "boolean" :description "foo")
        '("services.bar.enable" :type "string" :description "bar"))
-    (let ((entries (nixos-browse-options--entries
-                    '("services.foo.enable"))))
-      (should (= (length entries) 1))
-      (should (assoc "services.foo.enable" entries)))))
+    (let ((keys (mapcar #'list-row-key
+                        (nixos-browse-options--rows
+                         '("services.foo.enable")))))
+      (should (equal keys '("services.foo.enable"))))))
+
+
+(ert-deftest nixos-browse-options-sort-by-column ()
+  "A column sort orders the rows and keeps its key for a bookmark."
+  (nixos-test--with-options
+      (nixos-test--options-hash
+       '("services.foo.enable" :type "string" :description "foo")
+       '("boot.bar.enable" :type "boolean" :description "bar"))
+    (let ((nixos-option-groups nil))
+      (with-temp-buffer
+        (nixos-browse-options-mode)
+        (nixos--browse-table-refresh)
+        (list-mode-set-sort "Type")
+        (goto-char (point-min))
+        (should (equal (tabulated-list-get-id) "boot.bar.enable"))
+        (should (equal (list-mode-sort-key) '("Type")))
+        (list-mode-set-sort "Type" t)
+        (goto-char (point-min))
+        (should (equal (tabulated-list-get-id) "services.foo.enable"))))))
 
 
 ;;; Browse table mouse and menu
@@ -1430,13 +1429,12 @@ so a posn reads the row."
      (let ((nixos-option-groups nil))
        (with-temp-buffer
          (nixos-browse-options-mode)
-         (nixos--browse-table-reload)
-         (tabulated-list-print)
+         (nixos--browse-table-refresh)
          (set-window-buffer (selected-window) (current-buffer))
          (goto-char (point-min))
          ,@body))))
 
-(ert-deftest nixos-browse-table-print-entry-properties ()
+(ert-deftest nixos-browse-table-row-help-properties ()
   "A printed row carries mouse help and a name-only mouse face."
   (nixos-test--with-option-table
     (should (equal (get-text-property (point-min) 'help-echo)
@@ -1446,7 +1444,7 @@ so a posn reads the row."
       (should-not (get-text-property (+ name-start (length "boot.a.enable"))
                                      'mouse-face)))))
 
-(ert-deftest nixos-browse-table-print-entry-wide-name ()
+(ert-deftest nixos-browse-table-row-help-wide-name ()
   "The name-only `mouse-face' spans the characters of a wide name.
 A buffer position counts characters and a display column counts
 width, so the span must not reach into the blank padding."
@@ -1456,8 +1454,7 @@ width, so the span must not reach into the blank padding."
          :pname "日本" :version "1.0" :description "wide"))
     (with-temp-buffer
       (nixos-browse-packages-mode)
-      (nixos--browse-table-reload)
-      (tabulated-list-print)
+      (nixos--browse-table-refresh)
       (goto-char (point-min))
       (search-forward "日本")
       (let ((beg (match-beginning 0))
@@ -1466,16 +1463,62 @@ width, so the span must not reach into the blank padding."
         (should (eq (get-text-property (1- end) 'mouse-face) 'highlight))
         (should-not (get-text-property end 'mouse-face))))))
 
-(ert-deftest nixos-browse-table-click-selects-row ()
-  "The follow-link predicate returns nil, so a click does not follow."
-  (should-not (nixos--browse-table-click-selects-row)))
 
-(ert-deftest nixos-browse-table-name-at-event ()
-  "A mouse event reads the entry name of the row under the pointer."
+(ert-deftest nixos-browse-table-declares-column-minimums ()
+  "The name and description columns keep the configured minimum width."
+  (let ((nixos-browse-table-name-min-width 12)
+        (nixos-browse-table-description-min-width 18))
+    (let* ((entries (list (list "a"
+                                (vector "services.nginx.locations.<name>.proxyPass"
+                                        "string of strings"
+                                        "A very long option description that fills the column."))))
+           (widths (mapcar (lambda (column) (nth 1 column))
+                           (append (list-mode--fit-columns
+                                    (nixos--option-columns) entries 70)
+                                   nil))))
+      (should (>= (nth 0 widths) 12))
+      (should (>= (nth 2 widths) 18)))))
+
+(ert-deftest nixos-browse-table-columns-read-the-defcustoms ()
+  "The table columns carry the minima of the options at the mode start."
+  (let ((nixos-browse-table-name-min-width 33))
+    (should (equal 33 (plist-get (nthcdr 3 (aref (nixos--option-columns) 0))
+                                 :min-width)))
+    (should (equal 33 (plist-get (nthcdr 3 (aref (nixos--package-columns) 0))
+                                 :min-width))))
+  (should (eq 'nixos--package-version-lessp
+              (nth 2 (aref (nixos--package-columns) 1))))
+  (should (eq t (plist-get (nthcdr 3 (aref (nixos--package-columns) 1))
+                           :right-align))))
+
+(ert-deftest nixos-browse-table-row-visit-opens-details ()
+  "A row opens its detail buffer through `list-row-visit'."
+  (nixos-test--with-option-table
+    (let ((opened nil))
+      (cl-letf (((symbol-function 'nixos-option)
+                 (lambda (name) (setq opened name))))
+        (list-row-visit (list-mode-row-at-point)))
+      (should (equal opened "boot.a.enable")))))
+
+(ert-deftest nixos-browse-table-maps-the-row-keys ()
+  "RET visits, S sorts through the library, and a toggle does nothing."
+  (dolist (pair (list (cons nixos-browse-options-mode-map
+                            'nixos-browse-options-visit)
+                      (cons nixos-browse-packages-mode-map
+                            'nixos-browse-packages-visit)))
+    (let ((map (car pair)))
+      (should (eq (lookup-key map (kbd "RET")) (cdr pair)))
+      (should (eq (keymap-lookup map "S") #'list-mode-sort))
+      (should (eq (keymap-lookup map "TAB") #'ignore))
+      (should (eq (lookup-key map [remap tabulated-list-sort])
+                  #'list-mode-sort)))))
+
+(ert-deftest nixos-browse-table-row-at-event ()
+  "A mouse event reads the row under the pointer."
   (nixos-test--with-option-table
     (let ((event (list 'mouse-2 (list (selected-window) (point)
                                       '(0 . 0) nil 0))))
-      (should (equal (nixos--browse-table-name-at-event event)
+      (should (equal (list-row-key (nixos--browse-table-row-at-event event))
                      "boot.a.enable")))))
 
 (ert-deftest nixos-browse-table-other-window-action ()
@@ -1502,6 +1545,20 @@ width, so the span must not reach into the blank padding."
          (list 'mouse-2 (list (selected-window) (point) '(0 . 0) nil 0))))
       (should (eq seen-action #'display-buffer-other-window)))))
 
+(ert-deftest nixos-browse-table-other-window-mouse-from-another-buffer ()
+  "The mouse command reads the mode of the clicked buffer."
+  (nixos-test--with-option-table
+    (let ((seen-action 'none)
+          (window (selected-window)))
+      (cl-letf (((symbol-function 'pop-to-buffer)
+                 (lambda (buf &optional action)
+                   (setq seen-action action)
+                   (set-buffer buf))))
+        (with-temp-buffer
+          (nixos-browse-table-other-window-mouse
+           (list 'mouse-1 (list window (point-min) '(0 . 0) nil 0)))))
+      (should (eq seen-action #'display-buffer-other-window)))))
+
 (ert-deftest nixos-browse-table-copy-name ()
   "`nixos-browse-table-copy-name' copies the entry name."
   (nixos-test--with-option-table
@@ -1526,87 +1583,6 @@ width, so the span must not reach into the blank padding."
 
 ;;; Column fitting
 
-(ert-deftest nixos-browse-table-fit-widths-wide ()
-  "A wide window keeps the canonical widths."
-  (let ((tabulated-list-padding 2))
-    (should (equal (nixos--browse-table-fit-widths '(50 20 0) 120)
-                   '(50 20 0)))
-    (should (equal (nixos--browse-table-fit-widths '(40 15 0) 120)
-                   '(40 15 0)))))
-
-(ert-deftest nixos-browse-table-fit-widths-narrow ()
-  "A narrow window shrinks the short column first, then the name."
-  (let ((tabulated-list-padding 2))
-    (should (equal (nixos--browse-table-fit-widths '(50 20 0) 80)
-                   '(38 8 0)))
-    (should (equal (nixos--browse-table-fit-widths '(50 20 0) 60)
-                   '(20 8 0)))))
-
-(ert-deftest nixos-browse-table-fit-widths-floors ()
-  "Very narrow windows stop at the configured floors."
-  (let ((tabulated-list-padding 2)
-        (nixos-browse-table-name-min-width 20)
-        (nixos-browse-table-description-min-width 30))
-    (should (equal (nixos--browse-table-fit-widths '(50 20 0) 20)
-                   '(20 8 0)))))
-
-(ert-deftest nixos-browse-table-fit-format-shrinks ()
-  "A narrow selected window shrinks the printed table columns."
-  (nixos-test--with-option-table
-    (should (equal (mapcar (lambda (column) (nth 1 column))
-                           (append tabulated-list-format nil))
-                   '(50 20 0)))
-    (nixos--browse-table-fit-format)
-    (should (equal (mapcar (lambda (column) (nth 1 column))
-                           (append tabulated-list-format nil))
-                   '(38 8 0)))))
-
-(ert-deftest nixos-browse-table-fit-is-idempotent ()
-  "A second fit at the same width changes nothing."
-  (nixos-test--with-option-table
-    (nixos--browse-table-fit-format)
-    (should-not (nixos--browse-table-fit (selected-window)))
-    (cl-letf (((symbol-function 'window-width) (lambda (&optional _window) 200)))
-      (should (equal (mapcar (lambda (column) (nth 1 column))
-                             (append (nixos--browse-table-fit (selected-window))
-                                     nil))
-                     '(50 20 0))))))
-
-(ert-deftest nixos-browse-table-resize-on-group-header ()
-  "A column resize refuses a group header line."
-  (nixos-test--with-options
-      (nixos-test--options-hash
-       '("boot.a.enable" :type "boolean" :description "a")
-       '("services.b.enable" :type "string" :description "b"))
-    (with-temp-buffer
-      (nixos-browse-options-mode)
-      (nixos--browse-table-reload)
-      (tabulated-list-print)
-      (goto-char (point-min))
-      (should-not (tabulated-list-get-entry))
-      (should-error (nixos--browse-table-resize-column 1) :type 'user-error)
-      (forward-line 1)
-      (should (tabulated-list-get-entry))
-      (nixos--browse-table-resize-column 1)
-      (should (= 51 (nth 1 (aref tabulated-list-format 0)))))))
-
-(ert-deftest nixos-browse-table-resize-keeps-filter-slot ()
-  "A resize changes only the width, never the column order."
-  (nixos-test--with-option-table
-    (nixos--browse-table-narrow-column 5)
-    (should (equal (mapcar #'car (append tabulated-list-format nil))
-                   '("Option" "Type" "Description")))))
-
-(ert-deftest nixos-browse-table-window-size-change-schedules ()
-  "A frame resize schedules one refit per buffer."
-  (nixos-test--with-option-table
-    (nixos--browse-table-window-size-changed (selected-frame))
-    (should (timerp nixos--browse-table-fit-timer))
-    (let ((timer nixos--browse-table-fit-timer))
-      (nixos--browse-table-window-size-changed (selected-frame))
-      (should (eq timer nixos--browse-table-fit-timer)))
-    (cancel-timer nixos--browse-table-fit-timer)
-    (setq nixos--browse-table-fit-timer nil)))
 
 (ert-deftest nixos-browse-table-cell-text ()
   "A cell reads as plain text whatever its shape."
@@ -1617,64 +1593,11 @@ width, so the span must not reach into the blank padding."
                  "label"))
   (should (equal (nixos--browse-table-cell-text nil) "")))
 
-(ert-deftest nixos-browse-table-longest-cell ()
-  "The widest cell of a column decides its content width."
-  (should (= 7 (nixos--browse-table-longest-cell
-                '(("a" ["a" "short"])
-                  ("b" ["b" "longest"]))
-                1))))
-
-(ert-deftest nixos-package-canonical-widths-version ()
-  "The Version column grows to its content and keeps other widths."
-  (with-temp-buffer
-    (nixos-browse-packages-mode)
-    (should (equal (nixos--package-canonical-widths
-                    '(("a" ["a" "1.0" "d"]))
-                    '(40 15 0))
-                   '(40 7 0)))
-    (should (equal (nixos--package-canonical-widths
-                    '(("a" ["a" "14.1.0-unstable-2024-01-01" "d"]))
-                    '(40 15 0))
-                   '(40 26 0)))
-    (should (equal (nixos--package-canonical-widths
-                    '(("a" ["a" "14.1.0-unstable-2024-01-01-from-a-very-long-branch" "d"]))
-                    '(40 15 0))
-                   (list 40 nixos-browse-table-version-max-width 0)))))
-
-(ert-deftest nixos-browse-table-fit-format-version-content ()
-  "A wide window gives the Version column its content width."
-  (nixos-test--with-packages
-      (nixos-test--packages-hash
-       '("legacyPackages.x86_64-linux.ripgrep"
-         :pname "ripgrep" :version "14.1.0-unstable-2024-01-01"
-         :description "search tool"))
-    (with-temp-buffer
-      (nixos-browse-packages-mode)
-      (nixos--browse-table-reload)
-      (cl-letf (((symbol-function 'window-width) (lambda (&optional _window) 140)))
-        (nixos--browse-table-fit-format))
-      (should (equal (nixos--browse-table-column-widths) '(40 26 0)))
-      (should (equal nixos--browse-table-canonical-widths '(40 26 0)))
-      (should (equal nixos--browse-table-declared-widths '(40 15 0))))))
-
-(ert-deftest nixos-browse-table-fit-format-narrow-version ()
-  "A narrow window still squeezes the content-fitted Version column."
-  (nixos-test--with-packages
-      (nixos-test--packages-hash
-       '("legacyPackages.x86_64-linux.ripgrep"
-         :pname "ripgrep" :version "14.1.0-unstable-2024-01-01"
-         :description "search tool"))
-    (with-temp-buffer
-      (nixos-browse-packages-mode)
-      (nixos--browse-table-reload)
-      (cl-letf (((symbol-function 'window-width) (lambda (&optional _window) 80)))
-        (nixos--browse-table-fit-format))
-      (should (equal (nixos--browse-table-column-widths) '(38 8 0))))))
 
 (ert-deftest nixos-package-version-lessp-empty-last ()
   "An entry without a version sorts after one that has a version."
-  (let ((empty '("a" ["a" "" "d"]))
-        (full '("b" ["b" "1.0" "d"])))
+  (let ((empty (nixos-test--package-row "a" "" "d"))
+        (full (nixos-test--package-row "b" "1.0" "d")))
     (should-not (nixos--package-version-lessp empty full))
     (should (nixos--package-version-lessp full empty))
     (should-not (nixos--package-version-lessp empty empty))))
@@ -1689,10 +1612,8 @@ width, so the span must not reach into the blank padding."
          :pname "htop" :version "3.3.0" :description "viewer"))
     (with-temp-buffer
       (nixos-browse-packages-mode)
-      (setq tabulated-list-sort-key '("Version" . nil))
-      (nixos--browse-table-reload)
-      (tabulated-list-init-header)
-      (tabulated-list-print)
+      (nixos--browse-table-refresh)
+      (list-mode-set-sort "Version")
       (goto-char (point-min))
       (should (equal (tabulated-list-get-id) "htop"))
       (forward-line 1)
@@ -1714,8 +1635,7 @@ buffer."
           :pname "7off" :version "1.0" :description "odd"))
      (with-temp-buffer
        (nixos-browse-packages-mode)
-       (nixos--browse-table-reload)
-       (tabulated-list-print)
+       (nixos--browse-table-refresh)
        (goto-char (point-min))
        ,@body)))
 
@@ -1736,6 +1656,27 @@ buffer."
       (should (string-match-p "^| --- | --- | --- |$" text))
       (should (string-match-p "^| htop | 3\\.0 | viewer |$" text))
       (should (string-match-p "^| 7off | 1\\.0 | odd |$" text)))))
+
+(ert-deftest nixos-export-follows-the-printed-order ()
+  "The export lists the rows in the order of the buffer, groups included."
+  (nixos-test--with-options
+      (nixos-test--options-hash
+       '("boot.loader.enable" :type "string" :description "b")
+       '("services.nginx.enable" :type "boolean" :description "a")
+       '("zzz" :type "boolean" :description "z"))
+    (with-temp-buffer
+      (nixos-browse-options-mode)
+      (nixos--browse-table-refresh)
+      (list-mode-set-sort "Type")
+      (let ((printed (let (keys)
+                       (save-excursion
+                         (goto-char (point-min))
+                         (while (not (eobp))
+                           (when-let* ((id (tabulated-list-get-id)))
+                             (push id keys))
+                           (forward-line 1))
+                         (nreverse keys)))))
+        (should (equal (mapcar #'car (nixos--browse-table-rows)) printed))))))
 
 (ert-deftest nixos-export-markdown-escapes-pipe ()
   "A pipe in a cell is escaped, so the table keeps its shape."
@@ -2550,7 +2491,7 @@ option under a buffer name that claims a search."
   (with-temp-buffer
     (nixos-browse-options-mode)
     (setq-local nixos--browse-name-prefix "htop")
-    (setq tabulated-list-sort-key '("Type" . t))
+    (setq-local list-mode--sort-key (cons "Type" t))
     (let ((rec (nixos--browse-table-bookmark-make-record)))
       (should (stringp (car rec)))
       (should (string-match-p "htop" (car rec)))
@@ -2558,31 +2499,34 @@ option under a buffer name that claims a search."
       (should-not (alist-get 'name-list rec))
       (should (equal (alist-get 'name-prefix rec) "htop"))
       (should (equal (alist-get 'sort-key rec) '("Type" . t)))
-      (should (equal (alist-get 'widths rec) '(50 20 0)))
       (should (eq (alist-get 'handler rec) 'nixos--bookmark-jump)))))
 
 (ert-deftest nixos-browse-table-bookmark-restore-state ()
-  "A table bookmark restores its sort key and column widths."
+  "A table bookmark restores its sort key."
   (let ((nixos-option-groups nil))
     (with-temp-buffer
       (nixos-browse-options-mode)
       (nixos--browse-table-restore-state
-       '((sort-key . ("Type" . t))
-         (widths 30 12 0)))
-      (should (equal tabulated-list-sort-key '("Type" . t)))
-      (should (equal (nixos--browse-table-column-widths) '(30 12 0)))
-      (should (equal nixos--browse-table-canonical-widths '(30 12 0))))))
+       '((sort-key . ("Type" . t))))
+      (should (equal (list-mode-sort-key) '("Type" . t))))))
+
+(ert-deftest nixos-browse-table-bookmark-restores-a-cleared-sort ()
+  "A bookmark taken without a sort reopens without one."
+  (let ((nixos-option-groups nil))
+    (with-temp-buffer
+      (nixos-browse-options-mode)
+      (nixos--browse-table-restore-state
+       '((sort-key)))
+      (should-not (list-mode-sort-key)))))
 
 (ert-deftest nixos-browse-table-bookmark-restore-ignores-stale ()
-  "A sort key or width list that does not fit the table is ignored."
+  "A sort key that names no sortable column is ignored."
   (with-temp-buffer
     (nixos-browse-options-mode)
-    (let ((sort-key tabulated-list-sort-key))
+    (let ((sort-key (list-mode-sort-key)))
       (nixos--browse-table-restore-state
-       '((sort-key . ("Gone" . nil))
-         (widths 30 12)))
-      (should (equal tabulated-list-sort-key sort-key))
-      (should (equal (nixos--browse-table-column-widths) '(50 20 0))))))
+       '((sort-key . ("Gone" . nil))))
+      (should (equal (list-mode-sort-key) sort-key)))))
 
 (ert-deftest nixos-browse-table-bookmark-make-record-packages ()
   "Table bookmark record for packages without search term."
@@ -2659,7 +2603,7 @@ claims a search."
         (should-not called-names)))))
 
 (ert-deftest nixos-bookmark-jump-table-restores-state ()
-  "A table jump restores the saved sort key and widths."
+  "A table jump restores the saved sort key."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("services.foo.enable" :type "boolean" :description "foo"))
@@ -2672,9 +2616,7 @@ claims a search."
                  (lambda (bookmark) (setq restored bookmark))))
         (nixos--bookmark-jump '((type . option)
                                 (name-prefix . nil)
-                                (sort-key . ("Type" . t))
-                                (widths 40 20 0)))
-        (should (equal (alist-get 'widths restored) '(40 20 0)))
+                                (sort-key . ("Type" . t))))
         (should (equal (alist-get 'sort-key restored) '("Type" . t)))))))
 
 

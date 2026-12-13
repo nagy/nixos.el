@@ -3,7 +3,7 @@
 ## Purpose
 
 `nixos.el` is an Emacs package that browses NixOS options, Nix packages and
-Nix flake outputs.  It serves `completing-read` and `tabulated-list-mode`
+Nix flake outputs.  It serves `completing-read` and `list-mode` table
 front ends, and it renders details as `magit-section` trees.  Two opt-in
 layers add Org links and Evil bindings.  Emacs 31.1 is the floor.  The
 license is AGPL3+, and the package is named `nixos`.
@@ -14,7 +14,7 @@ live in `README.org`.
 ## Layout
 
 - `nixos.el`: caches, Nix callers, browse mode, detail buffers, flake
-  browser, tables, Embark glue.
+  browser, browse tables, Embark glue.
 - `ol-nixos.el`: Org link types.  Opt-in, the user loads it.
 - `evil-nixos.el`: Evil bindings.  Opt-in, the user loads it.
 - `test/`: ERT suites, one file per source unit.
@@ -70,6 +70,30 @@ sits on the recorded offset.  A line added above a section moves nothing.
 
 `magit-section-visibility-cache` carries the folds, keyed by the section
 value, so a render restores them without extra code.
+
+### Browse tables
+
+The two search tables derive from `list-mode`.  One `nixos-table-row`
+holds the name, which is also the row key and the first cell, the
+printed cells and the visit command, and answers `list-row-cells`,
+`list-row-visit`, `list-row-help-echo` and `list-row-mouse-face`.  The
+library owns the print, the point keeping, the sort, the column fit and
+the refit on a resize, so a table declares its columns and its rows and
+nothing else.
+
+`nixos--browse-table-rows-function` builds the rows from the
+buffer-local filter, and `nixos--browse-table-refresh` installs them
+through `list-mode-set-rows`.  Option groups go through
+`tabulated-list-groups`, which the library's print honours.
+
+The columns come from `nixos--option-columns` and
+`nixos--package-columns` and not from a literal vector, so the two
+width defcustoms reach the fit: a column with a short label and wide
+cells declares `:min-width`, or the fit shrinks it to its header.
+
+Do not replace `tabulated-list-printer` or the revert function of a
+table: the printer attaches the row to every printed line, and
+`list-mode-set-rows` skips a print that found equal rows.
 
 ### Render skip
 
@@ -140,7 +164,9 @@ marks it with an overlay.
 - Read a hash table from `json-parse-buffer` with `gethash`.  `let-alist`
   reads alists only.
 - Read the `nixos--define-browse-mode` macro and the `nixos--browse-table-`
-  defvars before you change a table.
+  defvars before you change a table.  A table that needs a behavior the
+  library lacks gets it from the library, not from a printer or a fit of
+  its own.
 
 ## Testing
 
@@ -153,6 +179,11 @@ marks it with an overlay.
   section type)`, `(oref section value)` and `(oref section hidden)`.  It
   does not read the buffer text.  A fold hides its body, so `search-forward`
   skips it.
+- A table test builds its buffer with the mode, calls
+  `nixos--browse-table-refresh` once and reads the rows through
+  `list-row-key` and `list-row-cells`.  It never calls `tabulated-list-print`
+  itself: the second print finds no queued row and drops the row
+  properties, so every command at point answers nil.
 - Mock `nixos--package-meta`, `nixos--call-nix-package-expr`,
   `nixos--call-nix-url-expr` and `nixos--call-nix-json`.  Do not mock
   `call-process`.
@@ -166,6 +197,7 @@ marks it with an overlay.
 |---|---|---|
 | Emacs 31.1 | yes | the Emacs the build, lint gate and ERT phase run on. `json-parse-buffer`, `defvar-keymap` and `with-memoization` are the newest APIs the code uses. |
 | magit-section | yes | the detail buffers are its section trees |
+| list-mode | yes | the browse tables derive from it; it owns the row print, the sort, the point keeping and the column fit |
 | nix-mode | yes, install only | `nix-instantiate-executable` and `nix-executable`.  Every runtime use guards on `boundp` |
 | nix CLI | optional | `nix flake show`, `nix flake metadata` and the `nix eval` of `nixos-flake-package-paths` |
 | org-mode | optional | `ol-nixos.el` |

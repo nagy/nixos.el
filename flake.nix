@@ -11,6 +11,16 @@
     };
     # The house Emacs package build, ERT run, lint gate and formatter.
     common.url = "github:nagy/common";
+    # The table mode that the browse tables derive from.  It is not in
+    # nixpkgs, so the package comes from its own flake; nixpkgs and the
+    # house part follow ours, so both packages are built by one Emacs.
+    emacs-list-mode = {
+      url = "github:nagy/emacs-list-mode";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.common.follows = "common";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.treefmt-nix.follows = "treefmt-nix";
+    };
   };
 
   outputs =
@@ -87,7 +97,7 @@
 
             # The one metadata field with no header of its own.
             meta.longDescription = ''
-              Completing-read and tabulated-list interfaces for browsing
+              Completing-read and list-mode table interfaces for browsing
               NixOS options, Nix packages and flake outputs.
 
               The option and package indexes are baked in as Nix store
@@ -95,9 +105,11 @@
               comes from this flake.
             '';
 
-            # The `Package-Requires' header says magit-section and
-            # nix-mode; these are the same two as derivations.
+            # The `Package-Requires' header says list-mode,
+            # magit-section and nix-mode; these are the same three as
+            # derivations.
             packageRequires = [
+              inputs.emacs-list-mode.packages.${system}.default
               pkgs.emacsPackages.magit-section
               pkgs.emacsPackages.nix-mode
             ];
@@ -106,12 +118,13 @@
             # The package byte-compiles and tests against it but never
             # requires it, so it must not reach the user's environment.
             #
-            # magit-section and nix-mode repeat here even though they are
-            # declared: the dev shell's wrapper descends into the `elpa'
-            # directory of a `buildRequires' package only, so a declared
-            # dependency alone is unloadable in `nix develop'.
+            # list-mode, magit-section and nix-mode repeat here even
+            # though they are declared: the dev shell's wrapper descends
+            # into the `elpa' directory of a `buildRequires' package only,
+            # so a declared dependency alone is unloadable in `nix develop'.
             buildRequires = [
               pkgs.emacsPackages.evil
+              inputs.emacs-list-mode.packages.${system}.default
               pkgs.emacsPackages.magit-section
               pkgs.emacsPackages.nix-mode
             ];

@@ -15,6 +15,35 @@
         "type": "github"
       }
     },
+    "emacs-list-mode": {
+      "inputs": {
+        "common": [
+          "common"
+        ],
+        "flake-parts": [
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "treefmt-nix": [
+          "treefmt-nix"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797189929,
+        "narHash": "sha256-eO2kpFTtr/xVGDFSEg0oNw+w8aitB4CII/wudmBEfCM=",
+        "owner": "nagy",
+        "repo": "emacs-list-mode",
+        "rev": "6f7df2ce1f5c71a8f337415c4769cf33bde93128",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nagy",
+        "repo": "emacs-list-mode",
+        "type": "github"
+      }
+    },
     "flake-parts": {
       "inputs": {
         "nixpkgs-lib": "nixpkgs-lib"
@@ -67,6 +96,7 @@
     "root": {
       "inputs": {
         "common": "common",
+        "emacs-list-mode": "emacs-list-mode",
         "flake-parts": "flake-parts",
         "nixpkgs": "nixpkgs",
         "treefmt-nix": "treefmt-nix"
