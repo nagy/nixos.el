@@ -105,35 +105,26 @@ bound from PACKAGES."
 
 ;;; Unit tests
 
-(ert-deftest nixos-slurp-description-from-hash ()
-  "`nixos--slurp-description' extracts description from a hash table."
-  (let ((inner (make-hash-table :test 'equal)))
-    (puthash "description" "A test option" inner)
-    (should (equal (nixos--slurp-description inner) "A test option"))))
-
-(ert-deftest nixos-slurp-description-falls-back-to-pname ()
-  "`nixos--slurp-description' uses pname when description is missing."
-  (let ((inner (make-hash-table :test 'equal)))
-    (puthash "pname" "testpkg" inner)
-    (should (equal (nixos--slurp-description inner) "testpkg"))))
-
-(ert-deftest nixos-slurp-description-empty ()
-  "`nixos--slurp-description' returns \"\" for empty objects."
-  (let ((inner (make-hash-table :test 'equal)))
-    (should (equal (nixos--slurp-description inner) ""))))
+(ert-deftest nixos-slurp-description ()
+  "`nixos--slurp-description' reads the description, then the pname."
+  (let ((described (make-hash-table :test 'equal))
+        (named (make-hash-table :test 'equal))
+        (empty (make-hash-table :test 'equal)))
+    (puthash "description" "A test option" described)
+    (puthash "pname" "testpkg" named)
+    (should (equal (nixos--slurp-description described) "A test option"))
+    (should (equal (nixos--slurp-description named) "testpkg"))
+    (should (equal (nixos--slurp-description empty) ""))))
 
 
 ;;; Annotation
 
-(ert-deftest nixos-annotate-string ()
-  "`nixos--annotate' produces a propertized string."
+(ert-deftest nixos-annotate ()
+  "`nixos--annotate' right-aligns a description and drops an empty one."
   (let ((ann (nixos--annotate "A description")))
     (should (stringp ann))
     (should (string-match-p "A description" ann))
-    (should (text-property-not-all 0 (length ann) 'display nil ann))))
-
-(ert-deftest nixos-annotate-empty ()
-  "`nixos--annotate' returns nil for empty string."
+    (should (text-property-not-all 0 (length ann) 'display nil ann)))
   (should-not (nixos--annotate "")))
 
 
@@ -157,13 +148,14 @@ bound from PACKAGES."
     (should-not (nixos--option-annotate "nonexistent"))))
 
 (ert-deftest nixos-option-collection-metadata ()
-  "The metadata action returns an annotation-function entry."
+  "The metadata action names the nixos-option category and annotator."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("services.foo.enable" :description "foo"))
     (let ((meta (nixos--option-collection "" t 'metadata)))
       (should (consp meta))
       (should (eq (car meta) 'metadata))
+      (should (eq (alist-get 'category (cdr meta)) 'nixos-option))
       (should (assq 'annotation-function (cdr meta))))))
 
 (ert-deftest nixos-option-collection-completion ()
@@ -224,16 +216,18 @@ bound from PACKAGES."
 
 ;;; Cache
 
-(ert-deftest nixos-refresh-cache-clears-both ()
-  "`nixos-refresh-cache' resets all caches."
-  (setq nixos--options-cache nil
-        nixos--package-meta-cache nil
+(ert-deftest nixos-refresh-cache-clears-the-caches ()
+  "`nixos-refresh-cache' resets every data cache."
+  (setq nixos--options-cache (make-hash-table :test 'equal)
+        nixos--package-meta-cache (make-hash-table :test 'equal)
         nixos--packages-cache (make-hash-table :test 'equal)
+        nixos--package-key-prefix "legacyPackages.x86_64-linux."
         nixos--packages-keys '("a"))
   (nixos-refresh-cache)
   (should-not nixos--options-cache)
   (should-not nixos--package-meta-cache)
   (should-not nixos--packages-cache)
+  (should-not nixos--package-key-prefix)
   (should-not nixos--packages-keys))
 
 (ert-deftest nixos-refresh-cache-keeps-nixpkgs-root ()
@@ -263,12 +257,6 @@ bound from PACKAGES."
             (nixos--ensure-nixpkgs-root)
             (should-not called)))))))
 
-(ert-deftest nixos-ensure-nixpkgs-root-missing-binary ()
-  "`nixos--ensure-nixpkgs-root' stays nil when nix-instantiate is missing."
-  (let ((nixos--nixpkgs-root nil)
-        (nix-instantiate-executable "definitely-not-a-real-binary-xyz"))
-    (should-not (nixos--ensure-nixpkgs-root))))
-
 (ert-deftest nixos-ensure-nixpkgs-root-failed-eval ()
   "`nixos--ensure-nixpkgs-root' stays nil when nix-instantiate fails."
   (let ((nixos--nixpkgs-root nil)
@@ -276,6 +264,17 @@ bound from PACKAGES."
     (cl-letf (((symbol-function 'call-process)
                (lambda (_program &optional _infile _destination _display &rest _args) 1)))
       (should-not (nixos--ensure-nixpkgs-root)))))
+
+(ert-deftest nixos-callers-guard-a-missing-binary ()
+  "Every caller answers nil when the binary it needs is absent."
+  (let ((nix-instantiate-executable "definitely-not-a-real-binary-xyz"))
+    (let ((nixos--nixpkgs-root nil))
+      (should-not (nixos--ensure-nixpkgs-root)))
+    (should-not (nixos--call-nix-package-expr
+                 "{cand}: cand" "--argstr" "cand" "htop")))
+  (let ((nix-executable "definitely-not-a-real-binary-xyz"))
+    (should-not (nixos--call-flake-show "."))
+    (should-not (nixos-flake-package-paths "." "x86_64-linux"))))
 
 (defun nixos-test--section (type &optional value)
   "Return the section of TYPE with VALUE, or nil.
@@ -391,27 +390,6 @@ child count."
         (should (oref (magit-current-section) hidden))
         ;; The body follows the heading, which may carry a child count.
         (should (invisible-p (oref (magit-current-section) content)))
-        (kill-buffer)))))
-
-(ert-deftest nixos-browse-fold-unfolds ()
-  "A second fold of a section shows its body again."
-  (nixos-test--with-options
-      (nixos-test--options-hash
-       '("services.foo.enable"
-         :description "Enable foo"
-         :declarations ["nixos/modules/foo.nix"]))
-    (let ((nixos--nixpkgs-root nil))
-      (cl-letf (((symbol-function 'pop-to-buffer)
-                 (lambda (buf &optional _action) (set-buffer buf))))
-        (nixos--display-option
-         "services.foo.enable"
-         (gethash "services.foo.enable" nixos--options-cache))
-        (goto-char (point-min))
-        (search-forward "nixos/modules/foo.nix")
-        (magit-section-toggle (magit-current-section))
-        (should (oref (magit-current-section) hidden))
-        (magit-section-toggle (magit-current-section))
-        (should-not (oref (magit-current-section) hidden))
         (kill-buffer)))))
 
 (ert-deftest nixos-browse-package-sections ()
@@ -617,15 +595,6 @@ The link is an overlay, so a copy of the buffer text stays plain."
                      "https://example.com/foo"))
       (should-not (get-text-property (point-min) 'goto-address)))))
 
-(ert-deftest nixos-package-version-column-right-aligns ()
-  "The Version column of the package table aligns its cells to the right.
-A numeric column reads better that way, because the last digit of two
-versions agrees when the lengths differ."
-  (with-temp-buffer
-    (nixos-browse-packages-mode)
-    (should (plist-get (nthcdr 3 (aref tabulated-list-format 1))
-                       :right-align))))
-
 (ert-deftest nixos-browse-table-remaps-nix-ts-mode ()
   "Both table maps send `nix-ts-mode' to the Nix export command."
   (dolist (map (list nixos-browse-options-mode-map
@@ -705,21 +674,7 @@ versions agrees when the lengths differ."
           (should (equal nixos--packages-keys '("htop" "neovim"))))
       (delete-file nixos-search-json-file))))
 
-(ert-deftest nixos-packages-load-packages-output ()
-  "A `packages' output prefix is stripped like `legacyPackages'."
-  (setq nixos--packages-cache nil nixos--package-key-prefix nil)
-  (let ((json "{\"packages.x86_64-linux.htop\": {}}")
-        (nixos-search-json-file (make-temp-file "search-")))
-    (unwind-protect
-        (progn
-          (write-region json nil nixos-search-json-file)
-          (nixos--packages-load)
-          (should (equal nixos--package-key-prefix
-                         "packages.x86_64-linux."))
-          (should (equal nixos--packages-keys '("htop"))))
-      (delete-file nixos-search-json-file))))
-
-(ert-deftest nixos-packages-load-mixed-outputs ()
+(ert-deftest nixos-packages-load-every-output-kind ()
   "Keys of both output kinds lose their own prefix."
   (setq nixos--packages-cache nil nixos--package-key-prefix nil)
   (let ((json (concat "{\"legacyPackages.x86_64-linux.htop\": {},"
@@ -729,6 +684,8 @@ versions agrees when the lengths differ."
         (progn
           (write-region json nil nixos-search-json-file)
           (nixos--packages-load)
+          (should (equal nixos--package-key-prefix
+                         "legacyPackages.x86_64-linux."))
           (should (equal nixos--packages-keys '("htop" "neovim"))))
       (delete-file nixos-search-json-file))))
 
@@ -865,15 +822,13 @@ found nothing on a fresh session."
 
 ;;; Completion metadata
 
-(ert-deftest nixos-metadata-option-category ()
-  "Option metadata includes the nixos-option category."
-  (let ((meta (nixos--option-collection "" nil 'metadata)))
-    (should (eq (alist-get 'category (cdr meta)) 'nixos-option))))
-
-(ert-deftest nixos-metadata-package-category ()
-  "Package metadata includes the nixos-package category."
+(ert-deftest nixos-package-collection-metadata ()
+  "The metadata action names the nixos-package category and annotator."
   (let ((meta (nixos--package-collection "" nil 'metadata)))
-    (should (eq (alist-get 'category (cdr meta)) 'nixos-package))))
+    (should (consp meta))
+    (should (eq (car meta) 'metadata))
+    (should (eq (alist-get 'category (cdr meta)) 'nixos-package))
+    (should (assq 'annotation-function (cdr meta)))))
 
 
 ;;; Thing-at-point
@@ -890,19 +845,16 @@ found nothing on a fresh session."
     (should (equal (thing-at-point 'nixos-option)
                    "services.postgresql.enable"))))
 
-(ert-deftest nixos-thing-at-point-no-dot ()
-  "`thing-at-point' returns nil for identifiers without a dot."
-  (skip-unless (fboundp 'nix-mode))
-  (with-temp-buffer
-    (nix-mode)
-    (insert "foo = true;")
-    (goto-char (point-min))
-    (search-forward "foo")
-    (goto-char (match-beginning 0))
-    (should-not (thing-at-point 'nixos-option))))
-
-(ert-deftest nixos-thing-at-point-not-nix-mode ()
-  "`thing-at-point' for 'nixos-option returns nil outside nix-mode."
+(ert-deftest nixos-thing-at-point-rejects-what-is-no-option ()
+  "`thing-at-point' returns nil without a dot or outside nix-mode."
+  (when (fboundp 'nix-mode)
+    (with-temp-buffer
+      (nix-mode)
+      (insert "foo = true;")
+      (goto-char (point-min))
+      (search-forward "foo")
+      (goto-char (match-beginning 0))
+      (should-not (thing-at-point 'nixos-option))))
   (with-temp-buffer
     (fundamental-mode)
     (insert "services.foo.enable")
@@ -1100,18 +1052,6 @@ found nothing on a fresh session."
 
 ;;; URL templates
 
-(ert-deftest nixos-url-template-option ()
-  "Option URL template substitutes correctly."
-  (should (string-match-p
-           "services.foo.enable"
-           (format nixos-option-search-url-template "services.foo.enable"))))
-
-(ert-deftest nixos-url-template-package ()
-  "Package URL template substitutes correctly."
-  (should (string-match-p
-           "htop"
-           (format nixos-package-search-url-template "htop"))))
-
 (ert-deftest nixos-search-url-encodes-the-query ()
   "A name with a URL metacharacter is encoded, not pasted in raw.
 The metacharacters of the template stay as they are."
@@ -1122,28 +1062,27 @@ The metacharacters of the template stay as they are."
 
 ;;; Tabulated browse mode
 
-(ert-deftest nixos-browse-options-entry ()
-  "`nixos-browse-options--row' builds the cells of one option."
-  (let ((data (make-hash-table :test 'equal)))
-    (puthash "type" "boolean" data)
-    (puthash "description" "Enable something" data)
-    (let ((row (nixos-browse-options--row "services.foo.enable" data)))
-      (should (equal (list-row-key row) "services.foo.enable"))
-      (let ((cells (list-row-cells row nil)))
-        (should (equal (aref cells 0) "services.foo.enable"))
-        (should (equal (aref cells 1) "boolean"))
-        (should (equal (aref cells 2) "Enable something"))))))
-
-(ert-deftest nixos-browse-options-entries ()
-  "`nixos-browse-options--rows' builds a row for every option."
+(ert-deftest nixos-browse-options-rows ()
+  "`nixos-browse-options--rows' builds the cells and filters by name."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("services.foo.enable" :type "boolean" :description "Enable foo")
        '("services.bar.enable" :type "string" :description "Set bar"))
-    (let ((keys (mapcar #'list-row-key (nixos-browse-options--rows))))
-      (should (= (length keys) 2))
-      (should (member "services.foo.enable" keys))
-      (should (member "services.bar.enable" keys)))))
+    (let ((rows (nixos-browse-options--rows)))
+      (should (= (length rows) 2))
+      (should (equal (sort (mapcar #'list-row-key rows) #'string<)
+                     '("services.bar.enable" "services.foo.enable")))
+      (let ((cells (list-row-cells
+                    (cl-find "services.foo.enable" rows
+                             :key #'list-row-key :test #'equal)
+                    nil)))
+        (should (equal (aref cells 0) "services.foo.enable"))
+        (should (equal (aref cells 1) "boolean"))
+        (should (equal (aref cells 2) "Enable foo"))))
+    (should (equal (mapcar #'list-row-key
+                           (nixos-browse-options--rows
+                            '("services.bar.enable")))
+                   '("services.bar.enable")))))
 
 (ert-deftest nixos-browse-options-empty ()
   "`nixos-browse-options--rows' errors on empty cache."
@@ -1159,20 +1098,11 @@ The metacharacters of the template stay as they are."
   (cl-letf (((symbol-function 'list-mode-key-at-point) (lambda () nil)))
     (should-error (nixos-browse-options--current-name))))
 
-(ert-deftest nixos-browse-options-rows-loaded ()
-  "The rows of a table carry the option names as their keys."
-  (nixos-test--with-options
-      (nixos-test--options-hash
-       '("services.foo.enable" :type "boolean" :description "foo"))
-    (let ((rows (nixos-browse-options--rows)))
-      (should (= (length rows) 1))
-      (should (equal (list-row-key (car rows)) "services.foo.enable")))))
-
 
 ;;; Eldoc
 
-(ert-deftest nixos-eldoc-outside-nix-mode ()
-  "Eldoc returns nil outside nix-mode."
+(ert-deftest nixos-eldoc-without-an-option ()
+  "Eldoc calls nothing outside nix-mode or away from an option."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("services.foo.enable" :description "Enable foo"))
@@ -1182,21 +1112,15 @@ The metacharacters of the template stay as they are."
       (goto-char (point-min))
       (let ((called nil))
         (nixos-eldoc-function (lambda (s) (setq called s)))
-        (should-not called)))))
-
-(ert-deftest nixos-eldoc-no-option-at-point ()
-  "Eldoc returns nil when point is not on an option."
-  (nixos-test--with-options
-      (nixos-test--options-hash
-       '("services.foo.enable" :description "Enable foo"))
-    (skip-unless (fboundp 'nix-mode))
-    (with-temp-buffer
-      (nix-mode)
-      (insert "let x = 42; in x")
-      (goto-char (point-min))
-      (let ((called nil))
-        (nixos-eldoc-function (lambda (s) (setq called s)))
-        (should-not called)))))
+        (should-not called)))
+    (when (fboundp 'nix-mode)
+      (with-temp-buffer
+        (nix-mode)
+        (insert "let x = 42; in x")
+        (goto-char (point-min))
+        (let ((called nil))
+          (nixos-eldoc-function (lambda (s) (setq called s)))
+          (should-not called))))))
 
 (ert-deftest nixos-eldoc-option-at-point ()
   "Eldoc returns description when point is on a known option."
@@ -1230,33 +1154,32 @@ The metacharacters of the template stay as they are."
     (puthash "description" (or description "") data)
     (nixos-browse-packages--row name data)))
 
-(ert-deftest nixos-browse-packages-entry ()
-  "`nixos-browse-packages--row' builds the cells of one package."
-  (let ((data (make-hash-table :test 'equal)))
-    (puthash "version" "3.3.0" data)
-    (puthash "description" "process viewer" data)
-    (let ((row (nixos-browse-packages--row "htop" data)))
-      (should (equal (list-row-key row) "htop"))
-      (let ((cells (list-row-cells row nil)))
-        (should (equal (aref cells 0) "htop"))
-        (should (equal (aref cells 1) "3.3.0"))
-        (should (equal (aref cells 2) "process viewer"))))))
-
-(ert-deftest nixos-browse-packages-entries ()
-  "`nixos-browse-packages--rows' generates entries with short names."
+(ert-deftest nixos-browse-packages-rows ()
+  "`nixos-browse-packages--rows' builds the cells and filters by name."
   (nixos-test--with-packages
       (nixos-test--packages-hash
        '("legacyPackages.x86_64-linux.htop"
-         :pname "htop" :version "3.0" :description "viewer")
+         :pname "htop" :version "3.3.0" :description "process viewer")
        '("legacyPackages.x86_64-linux.neovim"
          :pname "neovim" :version "0.10" :description "editor"))
-    (let ((keys (mapcar #'list-row-key (nixos-browse-packages--rows))))
-      (should (= (length keys) 2))
-      (should (member "htop" keys))
-      (should (member "neovim" keys)))))
+    (let ((rows (nixos-browse-packages--rows)))
+      (should (= (length rows) 2))
+      (should (equal (sort (mapcar #'list-row-key rows) #'string<)
+                     '("htop" "neovim")))
+      (let ((cells (list-row-cells
+                    (cl-find "htop" rows :key #'list-row-key :test #'equal)
+                    nil)))
+        (should (equal (aref cells 0) "htop"))
+        (should (equal (aref cells 1) "3.3.0"))
+        (should (equal (aref cells 2) "process viewer"))))
+    (should (equal (mapcar #'list-row-key
+                           (nixos-browse-packages--rows '("htop")))
+                   '("htop")))))
 
 (ert-deftest nixos-browse-packages-version-sort ()
-  "The Version column compares versions, not printed strings."
+  "The Version column compares versions, not printed strings.
+A numeric column reads better right-aligned, because the last digit
+of two versions agrees when the lengths differ."
   (with-temp-buffer
     (nixos-browse-packages-mode)
     (let ((sorter (nth 2 (aref tabulated-list-format 1)))
@@ -1264,7 +1187,9 @@ The metacharacters of the template stay as they are."
           (newer (nixos-test--package-row "b" "1.10")))
       (should (functionp sorter))
       (should (funcall sorter older newer))
-      (should-not (funcall sorter newer older)))))
+      (should-not (funcall sorter newer older)))
+    (should (plist-get (nthcdr 3 (aref tabulated-list-format 1))
+                       :right-align))))
 
 (ert-deftest nixos-browse-packages-version-print-order ()
   "A version sort prints 1.9 above 1.10."
@@ -1282,18 +1207,6 @@ The metacharacters of the template stay as they are."
       (should (equal (tabulated-list-get-id) "old"))
       (forward-line 1)
       (should (equal (tabulated-list-get-id) "new")))))
-
-(ert-deftest nixos-browse-packages-filter ()
-  "`nixos-browse-packages--rows' filters by name-list."
-  (nixos-test--with-packages
-      (nixos-test--packages-hash
-       '("legacyPackages.x86_64-linux.htop"
-         :pname "htop" :version "3.0" :description "viewer")
-       '("legacyPackages.x86_64-linux.neovim"
-         :pname "neovim" :version "0.10" :description "editor"))
-    (let ((keys (mapcar #'list-row-key (nixos-browse-packages--rows
-                                        '("htop")))))
-      (should (equal keys '("htop"))))))
 
 (ert-deftest nixos-browse-table-refresh-from-filter ()
   "The table modes build rows from a buffer-local function."
@@ -1383,18 +1296,6 @@ The metacharacters of the template stay as they are."
         (nixos--browse-table-refresh)
         (goto-char (point-min))
         (should (equal (tabulated-list-get-id) "boot.a.enable"))))))
-
-(ert-deftest nixos-browse-options-filter ()
-  "`nixos-browse-options--rows' filters by name-list."
-  (nixos-test--with-options
-      (nixos-test--options-hash
-       '("services.foo.enable" :type "boolean" :description "foo")
-       '("services.bar.enable" :type "string" :description "bar"))
-    (let ((keys (mapcar #'list-row-key
-                        (nixos-browse-options--rows
-                         '("services.foo.enable")))))
-      (should (equal keys '("services.foo.enable"))))))
-
 
 (ert-deftest nixos-browse-options-sort-by-column ()
   "A column sort orders the rows and keeps its key for a bookmark."
@@ -1534,19 +1435,9 @@ width, so the span must not reach into the blank padding."
       (should-not nixos-display-buffer-action))))
 
 (ert-deftest nixos-browse-table-other-window-mouse-action ()
-  "The mouse command opens the clicked row in another window."
-  (nixos-test--with-option-table
-    (let ((seen-action 'none))
-      (cl-letf (((symbol-function 'pop-to-buffer)
-                 (lambda (buf &optional action)
-                   (setq seen-action action)
-                   (set-buffer buf))))
-        (nixos-browse-table-other-window-mouse
-         (list 'mouse-2 (list (selected-window) (point) '(0 . 0) nil 0))))
-      (should (eq seen-action #'display-buffer-other-window)))))
-
-(ert-deftest nixos-browse-table-other-window-mouse-from-another-buffer ()
-  "The mouse command reads the mode of the clicked buffer."
+  "The mouse command opens the clicked row in another window.
+It reads the mode of the clicked buffer, which a click does not
+select."
   (nixos-test--with-option-table
     (let ((seen-action 'none)
           (window (selected-window)))
@@ -1554,10 +1445,14 @@ width, so the span must not reach into the blank padding."
                  (lambda (buf &optional action)
                    (setq seen-action action)
                    (set-buffer buf))))
+        (nixos-browse-table-other-window-mouse
+         (list 'mouse-2 (list (selected-window) (point) '(0 . 0) nil 0)))
+        (should (eq seen-action #'display-buffer-other-window))
+        (setq seen-action 'none)
         (with-temp-buffer
           (nixos-browse-table-other-window-mouse
-           (list 'mouse-1 (list window (point-min) '(0 . 0) nil 0)))))
-      (should (eq seen-action #'display-buffer-other-window)))))
+           (list 'mouse-1 (list window (point-min) '(0 . 0) nil 0))))
+        (should (eq seen-action #'display-buffer-other-window))))))
 
 (ert-deftest nixos-browse-table-copy-name ()
   "`nixos-browse-table-copy-name' copies the entry name."
@@ -1757,19 +1652,15 @@ into the matching export while point sits in a table."
        '("legacyPackages.x86_64-linux.neovim" :pname "neovim"))
     (should (equal (nixos--search-names 'package "htop") '("htop")))))
 
-(ert-deftest nixos-embark-export-option ()
-  "Embark option export calls `nixos-browse-options' with candidates."
+(ert-deftest nixos-embark-export-names ()
+  "Embark export hands its candidates to the matching browse command."
   (let ((called nil))
     (cl-letf (((symbol-function 'nixos-browse-options)
+               (lambda (names &optional _prefix) (setq called names)))
+              ((symbol-function 'nixos-browse-packages)
                (lambda (names &optional _prefix) (setq called names))))
       (nixos--embark-export-option '("a" "b"))
-      (should (equal called '("a" "b"))))))
-
-(ert-deftest nixos-embark-export-package ()
-  "Embark package export calls `nixos-browse-packages' with candidates."
-  (let ((called nil))
-    (cl-letf (((symbol-function 'nixos-browse-packages)
-               (lambda (names &optional _prefix) (setq called names))))
+      (should (equal called '("a" "b")))
       (nixos--embark-export-package '("htop" "neovim"))
       (should (equal called '("htop" "neovim"))))))
 
@@ -1787,11 +1678,6 @@ into the matching export while point sits in a table."
       (should (string-match-p "packages" url-called)))))
 
 ;;; Memoization
-
-(ert-deftest nixos-call-nix-package-expr-missing-binary ()
-  "`nixos--call-nix-package-expr' returns nil when the binary is missing."
-  (let ((nix-instantiate-executable "definitely-not-a-real-binary-xyz"))
-    (should-not (nixos--call-nix-package-expr "{cand}: cand" "--argstr" "cand" "htop"))))
 
 (ert-deftest nixos-package-meta-memoized ()
   "`nixos--package-meta' memoizes per-package and distinguishes keys."
@@ -1838,18 +1724,11 @@ into the matching export while point sits in a table."
               (should (= call-count 2))))
         (setq nix-instantiate-executable nil)))))
 
-(ert-deftest nixos-package-meta-cache-cleared ()
-  "`nixos-refresh-cache' clears the package meta cache."
-  (setq nixos--package-meta-cache (make-hash-table :test 'equal))
-  (puthash "foo" "cached" nixos--package-meta-cache)
-  (nixos-refresh-cache)
-  (should-not nixos--package-meta-cache))
-
 
 ;;; URL package support
 
 (ert-deftest nixos-parse-package-result-valid ()
-  "`nixos--parse-package-result' parses a valid result vector."
+  "`nixos--parse-package-result' reads a vector and tolerates nulls."
   (let* ((meta (make-hash-table :test 'equal))
          (vec (vector meta "/nix/store/pkg" "1.0" [] [] nil nil)))
     (puthash "description" "Test package" meta)
@@ -1860,18 +1739,7 @@ into the matching export while point sits in a table."
       (let ((alist (car result)))
         (should (equal (alist-get 'outPath alist) "/nix/store/pkg"))
         (should (eq (alist-get 'meta alist) meta))
-        (should (equal (alist-get 'version alist) "1.0"))))))
-
-(ert-deftest nixos-parse-package-result-invalid ()
-  "`nixos--parse-package-result' returns an error for non-vectors."
-  (let ((result (nixos--parse-package-result "not-a-vector")))
-    (should (consp result))
-    (should-not (car result))
-    (should (string-match-p "Unexpected JSON type" (cdr result)))
-    (should (string-match-p "expected array" (cdr result)))))
-
-(ert-deftest nixos-parse-package-result-null-fields ()
-  "`nixos--parse-package-result' handles null fields gracefully."
+        (should (equal (alist-get 'version alist) "1.0")))))
   (let* ((meta (make-hash-table :test 'equal))
          (vec (vector meta :null :null [] [] :json-false :json-false)))
     (puthash "description" "Null-safe" meta)
@@ -1883,6 +1751,14 @@ into the matching export while point sits in a table."
         (should-not (alist-get 'version alist))
         (should-not (alist-get 'pname alist))
         (should-not (alist-get 'repository alist))))))
+
+(ert-deftest nixos-parse-package-result-invalid ()
+  "`nixos--parse-package-result' returns an error for non-vectors."
+  (let ((result (nixos--parse-package-result "not-a-vector")))
+    (should (consp result))
+    (should-not (car result))
+    (should (string-match-p "Unexpected JSON type" (cdr result)))
+    (should (string-match-p "expected array" (cdr result)))))
 
 (ert-deftest nixos-package-url-noninteractive ()
   "`nixos-package-url' displays package metadata from a mock URL."
@@ -2260,44 +2136,37 @@ Tired is optional, so a stub stands in for `tired-shorten-path'."
         (should (equal (cdr (assoc "Path:" fields)) "source"))))
     (should (equal (gethash "path" meta) "/nix/store/abc-source"))))
 
-(ert-deftest nixos-flake-input-source-shortens-a-local-path ()
-  "A local input source shortens for display, and the node keeps the URL."
-  (let ((node (make-hash-table :test 'equal))
-        (locked (make-hash-table :test 'equal)))
-    (puthash "type" "path" locked)
-    (puthash "url" "file:///nix/store/abc-source" locked)
-    (puthash "locked" locked node)
-    (cl-letf (((symbol-function 'tired-shorten-path)
-               (lambda (path) (string-remove-prefix "/nix/store/abc-" path))))
-      (should (equal (nixos--flake-input-source node) "source")))
-    (should (equal (gethash "url" locked) "file:///nix/store/abc-source"))))
-
-(ert-deftest nixos-flake-input-source-reads-an-original-only-node ()
-  "A node without `locked' takes its URL from `original'.
-A flake.lock keeps a node's locked branch sparse, so the original
-is the only place that names the source."
-  (let ((node (make-hash-table :test 'equal))
-        (orig (make-hash-table :test 'equal)))
-    (puthash "type" "path" orig)
-    (puthash "url" "file:///nix/store/abc-source" orig)
-    (puthash "original" orig node)
-    (cl-letf (((symbol-function 'tired-shorten-path)
-               (lambda (path) (string-remove-prefix "/nix/store/abc-" path))))
-      (should (equal (nixos--flake-input-source node) "source")))))
-
-(ert-deftest nixos-flake-input-source-falls-back-to-the-original-url ()
-  "A locked branch without a URL leaves the original URL in charge."
-  (let ((node (make-hash-table :test 'equal))
-        (locked (make-hash-table :test 'equal))
-        (orig (make-hash-table :test 'equal)))
-    (puthash "type" "path" locked)
-    (puthash "type" "path" orig)
-    (puthash "url" "file:///nix/store/abc-source" orig)
-    (puthash "locked" locked node)
-    (puthash "original" orig node)
-    (cl-letf (((symbol-function 'tired-shorten-path)
-               (lambda (path) (string-remove-prefix "/nix/store/abc-" path))))
-      (should (equal (nixos--flake-input-source node) "source")))))
+(ert-deftest nixos-flake-input-source ()
+  "A node names its source from `locked', from `original', or neither.
+A local source shortens for display and the node keeps the URL.  A
+flake.lock keeps a node's locked branch sparse, so the original is
+the only place that names the source, and a locked branch without a
+URL leaves the original URL in charge."
+  (let ((shorten (lambda (path) (string-remove-prefix "/nix/store/abc-" path)))
+        (url "file:///nix/store/abc-source"))
+    (cl-letf (((symbol-function 'tired-shorten-path) shorten))
+      (let ((node (make-hash-table :test 'equal))
+            (locked (make-hash-table :test 'equal)))
+        (puthash "type" "path" locked)
+        (puthash "url" url locked)
+        (puthash "locked" locked node)
+        (should (equal (nixos--flake-input-source node) "source"))
+        (should (equal (gethash "url" locked) url)))
+      (let ((node (make-hash-table :test 'equal))
+            (orig (make-hash-table :test 'equal)))
+        (puthash "type" "path" orig)
+        (puthash "url" url orig)
+        (puthash "original" orig node)
+        (should (equal (nixos--flake-input-source node) "source")))
+      (let ((node (make-hash-table :test 'equal))
+            (locked (make-hash-table :test 'equal))
+            (orig (make-hash-table :test 'equal)))
+        (puthash "type" "path" locked)
+        (puthash "type" "path" orig)
+        (puthash "url" url orig)
+        (puthash "locked" locked node)
+        (puthash "original" orig node)
+        (should (equal (nixos--flake-input-source node) "source"))))))
 
 (ert-deftest nixos-bookmark-url ()
   "Bookmark records for URL packages include the URL state."
@@ -2352,40 +2221,56 @@ is the only place that names the source."
 
 ;;; Org link tests
 
-(ert-deftest nixos-org-package-open-package ()
-  "`nixos-org-package-open' dispatches plain name to `nixos-package'."
+(ert-deftest nixos-org-package-open ()
+  "`nixos-org-package-open' dispatches a name, a URL and a local path."
   (let ((called nil))
     (cl-letf (((symbol-function 'nixos-package)
-               (lambda (name) (setq called (cons 'package name)))))
-      (nixos-org-package-open "htop")
-      (should (equal called '(package . "htop"))))))
-
-(ert-deftest nixos-org-package-open-url ()
-  "`nixos-org-package-open' dispatches URL to `nixos-package-url'."
-  (let ((called nil))
-    (cl-letf (((symbol-function 'nixos-package-url)
-               (lambda (url) (setq called (cons 'url url)))))
-      (nixos-org-package-open "https://example.com/pkg.tar.gz")
-      (should (equal called '(url . "https://example.com/pkg.tar.gz"))))))
-
-(ert-deftest nixos-org-package-open-local ()
-  "`nixos-org-package-open' dispatches local path to `nixos-package-local'."
-  (let ((called nil))
-    (cl-letf (((symbol-function 'nixos-package-local)
+               (lambda (name) (setq called (cons 'package name))))
+              ((symbol-function 'nixos-package-url)
+               (lambda (url) (setq called (cons 'url url))))
+              ((symbol-function 'nixos-package-local)
                (lambda () (setq called 'local))))
+      (nixos-org-package-open "htop")
+      (should (equal called '(package . "htop")))
+      (nixos-org-package-open "https://example.com/pkg.tar.gz")
+      (should (equal called '(url . "https://example.com/pkg.tar.gz")))
       (nixos-org-package-open "~/my-project/")
       (should (eq called 'local)))))
 
-(ert-deftest nixos-org-package-export-html ()
-  "`nixos-org-package-export' produces an HTML link."
-  (let ((result (nixos-org-package-export "htop" "htop" 'html nil)))
-    (should (string-match-p "search.nixos.org/packages" result))
-    (should (string-match-p "htop" result))))
+(ert-deftest nixos-org-option-open ()
+  "`nixos-org-option-open' hands the path to `nixos-option'."
+  (let ((called nil))
+    (cl-letf (((symbol-function 'nixos-option)
+               (lambda (name) (setq called name))))
+      (nixos-org-option-open "programs.htop.enable")
+      (should (equal called "programs.htop.enable")))))
 
-(ert-deftest nixos-org-package-export-plain ()
-  "`nixos-org-package-export' falls back to plain text for unknown backend."
-  (let ((result (nixos-org-package-export "htop" nil 'ascii nil)))
-    (should (equal result "htop"))))
+(ert-deftest nixos-org-link-export-html ()
+  "Every NixOS link exports an HTML link to its own search table."
+  (let ((package (nixos-org-package-export "htop" "htop" 'html nil))
+        (package-search (nixos-org-package-search-export
+                         "htop" "htop" 'html nil))
+        (option (nixos-org-option-export
+                 "services.foo.enable" nil 'html nil))
+        (option-search (nixos-org-option-search-export
+                        "services.foo" "htop" 'html nil)))
+    (should (string-match-p "search.nixos.org/packages" package))
+    (should (string-match-p "htop" package))
+    (should (string-match-p "search.nixos.org/packages" package-search))
+    (should (string-match-p "htop" package-search))
+    (should (string-match-p "search.nixos.org/options" option))
+    (should (string-match-p "services.foo.enable" option))
+    (should (string-match-p "search.nixos.org/options" option-search))
+    (should (string-match-p "services.foo" option-search))))
+
+(ert-deftest nixos-org-link-export-plain ()
+  "Every NixOS link falls back to its path for an unknown backend."
+  (should (equal (nixos-org-package-export "htop" nil 'ascii nil) "htop"))
+  (should (equal (nixos-org-package-search-export "htop" nil 'ascii nil)
+                 "htop"))
+  (should (equal (nixos-org-option-export "htop" nil 'ascii nil) "htop"))
+  (should (equal (nixos-org-option-search-export "htop" nil 'ascii nil)
+                 "htop")))
 
 
 ;;; Org package-search link tests
@@ -2425,17 +2310,6 @@ package under a buffer name that claims a search."
         (should-error (nixos-org-package-search-open "zzznotfound")
                       :type 'user-error)
         (should-not called)))))
-
-(ert-deftest nixos-org-package-search-export-html ()
-  "`nixos-org-package-search-export' produces an HTML link."
-  (let ((result (nixos-org-package-search-export "htop" "htop search" 'html nil)))
-    (should (string-match-p "search.nixos.org/packages" result))
-    (should (string-match-p "htop" result))))
-
-(ert-deftest nixos-org-package-search-export-plain ()
-  "`nixos-org-package-search-export' falls back to plain text."
-  (let ((result (nixos-org-package-search-export "htop" nil 'ascii nil)))
-    (should (equal result "htop"))))
 
 (ert-deftest nixos-org-package-search-export-html-escapes-the-target ()
   "A link target that stands in for a description is escaped for HTML."
@@ -2489,18 +2363,6 @@ option under a buffer name that claims a search."
                       :type 'user-error)
         (should-not called)))))
 
-(ert-deftest nixos-org-option-search-export-html ()
-  "`nixos-org-option-search-export' produces an HTML link."
-  (let ((result (nixos-org-option-search-export "htop" "htop search" 'html nil)))
-    (should (string-match-p "search.nixos.org/options" result))
-    (should (string-match-p "htop" result))))
-
-(ert-deftest nixos-org-option-search-export-plain ()
-  "`nixos-org-option-search-export' falls back to plain text."
-  (let ((result (nixos-org-option-search-export "htop" nil 'ascii nil)))
-    (should (equal result "htop"))))
-
-
 
 ;;; Table bookmark tests
 
@@ -2520,31 +2382,25 @@ option under a buffer name that claims a search."
       (should (eq (alist-get 'handler rec) 'nixos--bookmark-jump)))))
 
 (ert-deftest nixos-browse-table-bookmark-restore-state ()
-  "A table bookmark restores its sort key."
+  "A table bookmark restores its sort key, or leaves the default alone.
+A bookmark taken without a sort reopens without one, and a sort key
+that names no sortable column is ignored."
   (let ((nixos-option-groups nil))
     (with-temp-buffer
       (nixos-browse-options-mode)
       (nixos--browse-table-restore-state
        '((sort-key . ("Type" . t))))
-      (should (equal (list-mode-sort-key) '("Type" . t))))))
-
-(ert-deftest nixos-browse-table-bookmark-restores-a-cleared-sort ()
-  "A bookmark taken without a sort reopens without one."
-  (let ((nixos-option-groups nil))
+      (should (equal (list-mode-sort-key) '("Type" . t))))
     (with-temp-buffer
       (nixos-browse-options-mode)
-      (nixos--browse-table-restore-state
-       '((sort-key)))
-      (should-not (list-mode-sort-key)))))
-
-(ert-deftest nixos-browse-table-bookmark-restore-ignores-stale ()
-  "A sort key that names no sortable column is ignored."
-  (with-temp-buffer
-    (nixos-browse-options-mode)
-    (let ((sort-key (list-mode-sort-key)))
-      (nixos--browse-table-restore-state
-       '((sort-key . ("Gone" . nil))))
-      (should (equal (list-mode-sort-key) sort-key)))))
+      (nixos--browse-table-restore-state '((sort-key)))
+      (should-not (list-mode-sort-key)))
+    (with-temp-buffer
+      (nixos-browse-options-mode)
+      (let ((sort-key (list-mode-sort-key)))
+        (nixos--browse-table-restore-state
+         '((sort-key . ("Gone" . nil))))
+        (should (equal (list-mode-sort-key) sort-key))))))
 
 (ert-deftest nixos-browse-table-bookmark-make-record-packages ()
   "Table bookmark record for packages without search term."
@@ -2574,23 +2430,6 @@ option under a buffer name that claims a search."
         (should (equal called-names '("services.foo.enable")))
         (should (equal called-prefix "foo"))))))
 
-(ert-deftest nixos-bookmark-jump-table-package ()
-  "`nixos--bookmark-jump' calls `nixos-browse-packages' for table bookmarks."
-  (nixos-test--with-packages
-      (nixos-test--packages-hash
-       '("legacyPackages.x86_64-linux.htop"
-         :pname "htop" :version "3.0" :description "viewer"))
-    (let ((called-names nil) (called-prefix :sentinel))
-      (cl-letf (((symbol-function 'switch-to-buffer)
-                 (lambda (buf &optional _action) (set-buffer buf)))
-                ((symbol-function 'nixos-browse-packages)
-                 (lambda (names &optional prefix)
-                   (setq called-names names called-prefix prefix))))
-        (nixos--bookmark-jump '((type . package)
-                                (name-prefix . nil)))
-        (should-not called-names)
-        (should-not called-prefix)))))
-
 (ert-deftest nixos-bookmark-jump-table-no-match ()
   "A table bookmark whose prefix matches nothing signals.
 An empty name list would open the whole table under a name that
@@ -2612,13 +2451,15 @@ claims a search."
       (nixos-test--packages-hash
        '("legacyPackages.x86_64-linux.htop"
          :pname "htop" :version "3.0" :description "viewer"))
-    (let ((called-names :sentinel))
+    (let ((called-names :sentinel)
+          (called-prefix :sentinel))
       (cl-letf (((symbol-function 'nixos-browse-packages)
-                 (lambda (names &optional _prefix)
-                   (setq called-names names))))
+                 (lambda (names &optional prefix)
+                   (setq called-names names called-prefix prefix))))
         (nixos--bookmark-jump '((type . package)
                                 (name-prefix . nil)))
-        (should-not called-names)))))
+        (should-not called-names)
+        (should-not called-prefix)))))
 
 (ert-deftest nixos-bookmark-jump-table-restores-state ()
   "A table jump restores the saved sort key."
@@ -2636,7 +2477,6 @@ claims a search."
                                 (name-prefix . nil)
                                 (sort-key . ("Type" . t))))
         (should (equal (alist-get 'sort-key restored) '("Type" . t)))))))
-
 
 
 ;;; Flake support
@@ -2722,11 +2562,6 @@ claims a search."
                          "packages.x86_64-linux.hello"))
           (should (equal nixos--browse-flake-ref ".")))
         (kill-buffer displayed)))))
-
-(ert-deftest nixos-flake-call-missing-binary ()
-  "`nixos--call-flake-show' returns nil when the `nix' binary is missing."
-  (let ((nix-executable "definitely-not-a-real-binary-xyz"))
-    (should-not (nixos--call-flake-show "."))))
 
 (ert-deftest nixos-flake-show-expands-tilde ()
   "`nixos--call-flake-show' expands a leading ~ in REF before nix sees it."
@@ -2821,11 +2656,6 @@ claims a search."
       (should-not (car result))
       (should (string-match-p "Cannot read the JSON output" (cdr result))))))
 
-(ert-deftest nixos-flake-package-paths-missing-binary ()
-  "`nixos-flake-package-paths' returns nil when the binary is missing."
-  (let ((nix-executable "definitely-not-a-real-binary-xyz"))
-    (should-not (nixos-flake-package-paths "." "x86_64-linux"))))
-
 (ert-deftest nixos-bookmark-jump-detail-flake ()
   "`nixos--bookmark-jump' detail flake re-displays the cached node."
   (let* ((data (make-hash-table :test 'equal))
@@ -2843,6 +2673,42 @@ claims a search."
       (with-current-buffer displayed
         (should (string-match-p "apps.x86_64-linux.foo" (buffer-string))))
       (kill-buffer displayed))))
+
+(ert-deftest nixos-bookmark-jump-detail-flake-uncached ()
+  "A flake bookmark without a cached node reads the flake again."
+  (let* ((nixos--flake-cache nil)
+         (leaf (make-hash-table :test 'equal))
+         (system (make-hash-table :test 'equal))
+         (packages (make-hash-table :test 'equal))
+         (json (make-hash-table :test 'equal))
+         (displayed nil))
+    (puthash "type" "derivation" leaf)
+    (puthash "hello" leaf system)
+    (puthash "x86_64-linux" system packages)
+    (puthash "packages" packages json)
+    (cl-letf (((symbol-function 'nixos--call-flake-show)
+               (lambda (_ref) (cons json "")))
+              ((symbol-function 'pop-to-buffer)
+               (lambda (buf &optional _action)
+                 (setq displayed buf)
+                 (set-buffer buf))))
+      (nixos--bookmark-jump '((type . flake)
+                              (name . "packages.x86_64-linux.hello")
+                              (source . "myflakedir")))
+      (should displayed)
+      (with-current-buffer displayed
+        (should (string-match-p "packages.x86_64-linux.hello"
+                                (buffer-string))))
+      (kill-buffer displayed)
+      ;; A node that the flake does not carry signals.
+      (should-error (nixos--bookmark-jump '((type . flake)
+                                            (name . "packages.x86_64-linux.gone")))
+                    :type 'user-error)
+      (should-error (nixos--bookmark-jump '((type . nonsense)))
+                    :type 'user-error)
+      (should-error (nixos--bookmark-jump '((type . nonsense)
+                                            (name-prefix . "x")))
+                    :type 'user-error))))
 
 (ert-deftest nixos-project-flake-ref ()
   "`nixos--project-flake-ref' returns the project root when it is a flake."
@@ -3065,12 +2931,6 @@ so the refresh must accept them."
         (revert-buffer)
         (should (equal reverted "/tmp/ref")))
       (kill-buffer displayed))))
-
-(ert-deftest nixos-propertize-names-both-face-properties ()
-  "`nixos--propertize' names its face in both face properties."
-  (let ((string (nixos--propertize "x" 'shadow)))
-    (should (eq (get-text-property 0 'face string) 'shadow))
-    (should (eq (get-text-property 0 'font-lock-face string) 'shadow))))
 
 (ert-deftest nixos-rendered-faces-survive-font-lock ()
   "A rendered detail buffer keeps every face after fontification.

@@ -118,37 +118,24 @@
 ;;; Definition
 
 (ert-deftest evil-nixos-goto-definition-uses-the-position ()
-  "`evil-nixos-goto-definition' visits the Position field when present."
-  (let ((position nil)
-        (source (make-temp-file "evil-nixos-" nil ".nix")))
-    (unwind-protect
-        (progn
-          (write-region "" nil source)
-          (with-temp-buffer
-            (setq-local nixos--browse-position (format "%s:12" source))
-            (cl-letf (((symbol-function 'find-file-at-point)
-                       (lambda (file) (setq position file))))
-              (evil-nixos-goto-definition)
-              (should (equal position (format "%s:12" source))))))
-      (delete-file source))))
-
-(ert-deftest evil-nixos-goto-definition-keeps-a-colon-in-the-file-name ()
-  "A source file whose name carries a colon still resolves.
-The line and column suffix is what splits, not the first colon."
-  (let ((position nil)
-        (source (make-temp-file "evil-nixos:colon-" nil ".nix")))
-    (unwind-protect
-        (progn
-          (write-region "" nil source)
-          (with-temp-buffer
-            (setq-local nixos--browse-position (format "%s:12" source))
-            (cl-letf (((symbol-function 'find-file-at-point)
-                       (lambda (file) (setq position file)))
-                      ((symbol-function 'evil-goto-definition)
-                       (lambda () (interactive) (setq position 'fallback))))
-              (evil-nixos-goto-definition)
-              (should (equal position (format "%s:12" source))))))
-      (delete-file source))))
+  "`evil-nixos-goto-definition' visits the Position field when present.
+A source file whose name carries a colon still resolves: the line and
+column suffix is what splits, not the first colon."
+  (dolist (prefix '("evil-nixos-" "evil-nixos:colon-"))
+    (let ((position nil)
+          (source (make-temp-file prefix nil ".nix")))
+      (unwind-protect
+          (progn
+            (write-region "" nil source)
+            (with-temp-buffer
+              (setq-local nixos--browse-position (format "%s:12" source))
+              (cl-letf (((symbol-function 'find-file-at-point)
+                         (lambda (file) (setq position file)))
+                        ((symbol-function 'evil-goto-definition)
+                         (lambda () (interactive) (setq position 'fallback))))
+                (evil-nixos-goto-definition)
+                (should (equal position (format "%s:12" source))))))
+        (delete-file source)))))
 
 (ert-deftest evil-nixos-goto-definition-falls-back ()
   "Without a Position field, the fallback runs `evil-goto-definition'."
