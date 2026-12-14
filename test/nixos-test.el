@@ -34,10 +34,13 @@
 (require 'ox-html)
 (require 'ox-latex)
 
-(defvar nix-instantiate-executable)
-(defvar nix-executable)
-(declare-function nix-mode "nix-mode")
 (declare-function display-buffer-other-window "window")
+
+(ert-deftest nixos-loads-nix-mode ()
+  "Loading `nixos' makes the nix executable variables available."
+  (should (featurep 'nix-mode))
+  (should (boundp 'nix-instantiate-executable))
+  (should (boundp 'nix-executable)))
 
 
 ;;; Helpers
@@ -774,7 +777,6 @@ found nothing on a fresh session."
 
 (ert-deftest nixos-thing-at-point-in-nix-mode ()
   "`thing-at-point' for 'nixos-option returns a dotted identifier in nix-mode."
-  (skip-unless (fboundp 'nix-mode))
   (with-temp-buffer
     (nix-mode)
     (insert "services.postgresql.enable = true;")
@@ -786,14 +788,13 @@ found nothing on a fresh session."
 
 (ert-deftest nixos-thing-at-point-rejects-what-is-no-option ()
   "`thing-at-point' returns nil without a dot or outside nix-mode."
-  (when (fboundp 'nix-mode)
-    (with-temp-buffer
-      (nix-mode)
-      (insert "foo = true;")
-      (goto-char (point-min))
-      (search-forward "foo")
-      (goto-char (match-beginning 0))
-      (should-not (thing-at-point 'nixos-option))))
+  (with-temp-buffer
+    (nix-mode)
+    (insert "foo = true;")
+    (goto-char (point-min))
+    (search-forward "foo")
+    (goto-char (match-beginning 0))
+    (should-not (thing-at-point 'nixos-option)))
   (with-temp-buffer
     (fundamental-mode)
     (insert "services.foo.enable")
@@ -802,7 +803,6 @@ found nothing on a fresh session."
 
 (ert-deftest nixos-thing-at-point-bounds ()
   "Bounds of 'nixos-option span the whole dotted identifier."
-  (skip-unless (fboundp 'nix-mode))
   (with-temp-buffer
     (nix-mode)
     (insert "{ services.postgresql.enable = true; }")
@@ -815,7 +815,6 @@ found nothing on a fresh session."
 
 (ert-deftest nixos-thing-at-point-provider-alist ()
   "`nixos-thing-at-point-setup' adds to `thing-at-point-provider-alist'."
-  (skip-unless (fboundp 'nix-mode))
   (with-temp-buffer
     (nix-mode)
     (nixos-thing-at-point-setup)
@@ -1052,21 +1051,19 @@ The metacharacters of the template stay as they are."
       (let ((called nil))
         (nixos-eldoc-function (lambda (s) (setq called s)))
         (should-not called)))
-    (when (fboundp 'nix-mode)
-      (with-temp-buffer
-        (nix-mode)
-        (insert "let x = 42; in x")
-        (goto-char (point-min))
-        (let ((called nil))
-          (nixos-eldoc-function (lambda (s) (setq called s)))
-          (should-not called))))))
+    (with-temp-buffer
+      (nix-mode)
+      (insert "let x = 42; in x")
+      (goto-char (point-min))
+      (let ((called nil))
+        (nixos-eldoc-function (lambda (s) (setq called s)))
+        (should-not called)))))
 
 (ert-deftest nixos-eldoc-option-at-point ()
   "Eldoc returns description when point is on a known option."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("services.foo.enable" :description "Enable foo"))
-    (skip-unless (fboundp 'nix-mode))
     (with-temp-buffer
       (nix-mode)
       (insert "services.foo.enable = true;")
@@ -1638,30 +1635,27 @@ into the matching export while point sits in a table."
                                (cons 'pname pkg)
                                (cons 'repository (format "https://github.com/org/%s" pkg)))
                          "")))))
-      (unwind-protect
-          (progn
-            ;; First call: htop, should compute.
-            (let ((result (nixos--package-meta "htop")))
-              (should result)
-              (should (hash-table-p (alist-get 'meta result)))
-              (should (equal (alist-get 'outPath result) "/nix/store/htop-path"))
-              (should (= call-count 1)))
-            ;; Second call: htop again, should be cached.
-            (let ((result (nixos--package-meta "htop")))
-              (should result)
-              (should (equal (alist-get 'outPath result) "/nix/store/htop-path"))
-              (should (= call-count 1)))
-            ;; Third call: neovim, should compute fresh (different key).
-            (let ((result (nixos--package-meta "neovim")))
-              (should result)
-              (should (equal (alist-get 'outPath result) "/nix/store/neovim-path"))
-              (should (= call-count 2)))
-            ;; Fourth call: neovim cached.
-            (let ((result (nixos--package-meta "neovim")))
-              (should result)
-              (should (equal (alist-get 'outPath result) "/nix/store/neovim-path"))
-              (should (= call-count 2))))
-        (setq nix-instantiate-executable nil)))))
+      ;; First call: htop, should compute.
+      (let ((result (nixos--package-meta "htop")))
+        (should result)
+        (should (hash-table-p (alist-get 'meta result)))
+        (should (equal (alist-get 'outPath result) "/nix/store/htop-path"))
+        (should (= call-count 1)))
+      ;; Second call: htop again, should be cached.
+      (let ((result (nixos--package-meta "htop")))
+        (should result)
+        (should (equal (alist-get 'outPath result) "/nix/store/htop-path"))
+        (should (= call-count 1)))
+      ;; Third call: neovim, should compute fresh (different key).
+      (let ((result (nixos--package-meta "neovim")))
+        (should result)
+        (should (equal (alist-get 'outPath result) "/nix/store/neovim-path"))
+        (should (= call-count 2)))
+      ;; Fourth call: neovim cached.
+      (let ((result (nixos--package-meta "neovim")))
+        (should result)
+        (should (equal (alist-get 'outPath result) "/nix/store/neovim-path"))
+        (should (= call-count 2))))))
 
 
 ;;; URL package support

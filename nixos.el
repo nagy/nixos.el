@@ -83,13 +83,11 @@
 (require 'list-mode)
 (require 'list-mode-detail)
 (require 'magit-section)
+(require 'nix-mode)
 (require 'thingatpt)
 (require 'cl-lib)
 (require 'url-parse)
 
-;; Forward-declare; nix-mode is optional at compile time.
-(defvar nix-instantiate-executable)
-(defvar nix-executable)
 (declare-function display-buffer-other-window "window")
 
 (defgroup nixos nil
@@ -354,24 +352,22 @@ cleared cache would only mean re-running nix-instantiate for the
 same value.  When the nixpkgs channel changes (e.g. a NixOS
 upgrade), the Emacs session is restarted anyway."
   (unless nixos--nixpkgs-root
-    (when (and (boundp 'nix-instantiate-executable)
-               (stringp nix-instantiate-executable))
-      (condition-case err
-          (with-temp-buffer
-            (when (zerop (call-process nix-instantiate-executable nil t nil
-                                       "--json" "--eval" "--expr"
-                                       "builtins.nixPath"))
-              (goto-char (point-min))
-              (let ((entries (json-parse-buffer)))
-                (when (vectorp entries)
-                  (catch 'found
-                    (dotimes (i (length entries))
-                      (let ((entry (aref entries i)))
-                        (when (and (hash-table-p entry)
-                                   (equal (gethash "prefix" entry) "nixpkgs"))
-                          (setq nixos--nixpkgs-root (gethash "path" entry))
-                          (throw 'found t)))))))))
-        (file-missing (ignore err)))))
+    (condition-case err
+        (with-temp-buffer
+          (when (zerop (call-process nix-instantiate-executable nil t nil
+                                     "--json" "--eval" "--expr"
+                                     "builtins.nixPath"))
+            (goto-char (point-min))
+            (let ((entries (json-parse-buffer)))
+              (when (vectorp entries)
+                (catch 'found
+                  (dotimes (i (length entries))
+                    (let ((entry (aref entries i)))
+                      (when (and (hash-table-p entry)
+                                 (equal (gethash "prefix" entry) "nixpkgs"))
+                        (setq nixos--nixpkgs-root (gethash "path" entry))
+                        (throw 'found t)))))))))
+      (file-missing (ignore err))))
   nixos--nixpkgs-root)
 
 
@@ -1292,33 +1288,29 @@ JSON is the parsed hash table on success and nil on failure, where
 STDERR holds the error output.  Stderr goes to a temp file, because
 `call-process' kills a buffer that it writes to when the exit code is
 non-zero.  Return nil entirely when the `nix' executable is missing."
-  (let ((nix-exe (if (and (boundp 'nix-executable)
-                          (stringp nix-executable))
-                     nix-executable
-                   "nix")))
-    (condition-case err
-        (let* ((stderr-file (make-temp-file "nixos-nix-stderr-"))
-               (arguments (append (list nix-exe nil (list t stderr-file) nil
-                                        "--extra-experimental-features"
-                                        "nix-command flakes")
-                                  args)))
-          (unwind-protect
-              (with-temp-buffer
-                (let ((exit-code (apply #'call-process arguments)))
-                  (if (zerop exit-code)
-                      (condition-case err
-                          (cons (progn
-                                  (goto-char (point-min))
-                                  (json-parse-buffer))
-                                "")
-                        (error
-                         (cons nil (format "Cannot read the JSON output: %s"
-                                           (error-message-string err)))))
-                    (cons nil (with-temp-buffer
-                                (insert-file-contents stderr-file)
-                                (buffer-string))))))
-            (delete-file stderr-file)))
-      (file-missing (ignore err) nil))))
+  (condition-case err
+      (let* ((stderr-file (make-temp-file "nixos-nix-stderr-"))
+             (arguments (append (list nix-executable nil (list t stderr-file) nil
+                                      "--extra-experimental-features"
+                                      "nix-command flakes")
+                                args)))
+        (unwind-protect
+            (with-temp-buffer
+              (let ((exit-code (apply #'call-process arguments)))
+                (if (zerop exit-code)
+                    (condition-case err
+                        (cons (progn
+                                (goto-char (point-min))
+                                (json-parse-buffer))
+                              "")
+                      (error
+                       (cons nil (format "Cannot read the JSON output: %s"
+                                         (error-message-string err)))))
+                  (cons nil (with-temp-buffer
+                              (insert-file-contents stderr-file)
+                              (buffer-string))))))
+          (delete-file stderr-file)))
+    (file-missing (ignore err) nil)))
 
 (defun nixos--flake-package-table (json)
   "Return the package table of the parsed flake JSON.
@@ -1567,25 +1559,23 @@ Returns a cons cell (ALIST . STDERR): on success ALIST is the
 parsed package alist and STDERR is an empty string.  On failure
 ALIST is nil and STDERR contains the error output.  Returns nil
 entirely if nix-instantiate is unavailable."
-  (when (and (boundp 'nix-instantiate-executable)
-             (stringp nix-instantiate-executable))
-    (condition-case err
-        (let* ((stderr-file (make-temp-file "nixos-stderr-"))
-               (args (append (list nix-instantiate-executable nil (list t stderr-file) nil)
-                             extra-args
-                             (list "--strict" "--json" "--eval" "-E" expr))))
-          (unwind-protect
-              (with-temp-buffer
-                (let ((exit-code (apply 'call-process args)))
-                  (if (zerop exit-code)
-                      (progn
-                        (goto-char (point-min))
-                        (nixos--parse-package-result (json-parse-buffer)))
-                    (cons nil (with-temp-buffer
-                                (insert-file-contents stderr-file)
-                                (buffer-string))))))
-            (delete-file stderr-file)))
-      (file-missing (ignore err) nil))))
+  (condition-case err
+      (let* ((stderr-file (make-temp-file "nixos-stderr-"))
+             (args (append (list nix-instantiate-executable nil (list t stderr-file) nil)
+                           extra-args
+                           (list "--strict" "--json" "--eval" "-E" expr))))
+        (unwind-protect
+            (with-temp-buffer
+              (let ((exit-code (apply 'call-process args)))
+                (if (zerop exit-code)
+                    (progn
+                      (goto-char (point-min))
+                      (nixos--parse-package-result (json-parse-buffer)))
+                  (cons nil (with-temp-buffer
+                              (insert-file-contents stderr-file)
+                              (buffer-string))))))
+          (delete-file stderr-file)))
+    (file-missing (ignore err) nil)))
 
 (defun nixos--call-nix-url-expr (url)
   "Call nix-instantiate with a tarball URL, return (RESULT . STDERR).

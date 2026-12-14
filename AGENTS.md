@@ -35,9 +35,9 @@ live in `README.org`.
   run `nixfmt` alone.
 - Run one suite in the shell with `emacs --batch -L . -L test --eval
   '(package-initialize)' -l test/nixos-test.el -f
-  ert-run-tests-batch-and-exit`.  Without `package-initialize` a test that
-  needs `nix-mode` skips instead of running.  The Evil suite needs the
-  `nix develop` shell, because a bare Emacs has no Evil.
+  ert-run-tests-batch-and-exit`.  `package-initialize` puts the
+  dependencies, `nix-mode` included, on the load path.  The Evil suite
+  needs the `nix develop` shell, because a bare Emacs has no Evil.
 - `nix develop` gives Emacs with `magit-section`, `nix-mode` and Evil
   loadable, plus the `nix` CLI and treefmt.
 
@@ -205,7 +205,7 @@ with `skip-unless`.
 | Emacs 31.1 | yes | the Emacs the build, lint gate and ERT phase run on. `json-parse-buffer`, `defvar-keymap` and `with-memoization` are the newest APIs the code uses. |
 | magit-section | yes | `list-detail-mode` and the detail folds are its section trees |
 | list-mode | yes | the browse tables and the detail buffers derive from it; it owns the row print, the detail map render, the typed values, the sort, the point keeping and the column fit |
-| nix-mode | yes, install only | `nix-instantiate-executable` and `nix-executable`.  Every runtime use guards on `boundp` |
+| nix-mode | yes | `nix-instantiate-executable` and `nix-executable`; `nixos.el` loads it |
 | nix CLI | optional | `nix flake show`, `nix flake metadata` and the `nix eval` of `nixos-flake-package-paths` |
 | org-mode | optional | `ol-nixos.el` |
 | evil | optional | `evil-nixos.el` |
