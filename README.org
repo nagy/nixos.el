@@ -28,9 +28,8 @@ interfaces for browsing NixOS options and Nix packages from Emacs.
   (opt-in module, enable with =(with-eval-after-load 'org (require 'ol-nixos))=)
 - Evil bindings for the detail buffers and the tables (opt-in module,
   enable with =(with-eval-after-load 'evil (require 'evil-nixos))=)
-- Detail buffers are =magit-section= trees: familiar fold and motion
-  keys, a per-kind section hook you can reorder, and one section per
-  flake output node
+- Detail buffers use the =list-mode= detail layer: aligned fields,
+  foldable sections with counts, and typed URL, path and link values
 - Completion annotations, eldoc, and bookmark support
 
 * Usage
@@ -57,35 +56,23 @@ shares the space again.
 
 =M-x nixos-option=, =M-x nixos-package=, =M-x nixos-package-local=,
 =M-x nixos-package-url= and =M-x nixos-flake= open a detail buffer.  The
-buffer is a tree of =magit-section= sections, so it answers like a
-Magit buffer: =TAB= folds the section at point, =n= and =p= move
-between sections, =^= goes to the parent section, =1= to =4= show that
-many levels, and the section at point highlights.  Every field line is a
-section, and the input tree and the output list of a flake nest one
-section per node.
-
-Which sections appear is up to you.  Each buffer kind has its own hook,
-and the entries run in order:
-
-#+begin_src emacs-lisp
-  (setopt nixos-package-sections-hook
-          '(nixos-insert-package-title
-            nixos-insert-package-fields))
-#+end_src
-
-The hooks are =nixos-option-sections-hook=,
-=nixos-package-sections-hook=, =nixos-flake-sections-hook= and
-=nixos-flake-overview-sections-hook=.  A refresh keeps the folded
-sections and the line of point.
+buffer prints the detail map of the item through =list-detail-mode=:
+=TAB= folds the section at point, =n= and =p= move between lines, =RET=
+opens the typed value at point, =^= goes to the parent section, and =1=
+to =4= show that many levels.  Fields align in one column, a section
+counts its entries, and the input tree and output list of a flake render
+as nested sections and items.  A refresh keeps the folded sections and
+the line of point.
 
 * Short display
 
 The buffers shorten a long path and a long URL.  Both shortenings are
 optional, and each one comes from another package.
 
-A store path, a flake =Path:= and a source position go through
-=tired-shorten-path= when the tired package is loaded.  Then a rule
-in =tired-shorthand-rules= reaches the text in a detail buffer.
+A store path, a flake =Path= and a source position are typed
+=list-path= values, so they go through =tired-shorten-path= when the
+tired package is loaded.  Then a rule in =tired-shorthand-rules=
+reaches the text in a detail buffer.
 
 A URL and a forge flake reference go through =buffer-url-pretty-print=
 when [[https://github.com/nagy/emacs-buffer-url][buffer-url]] is loaded.  Then a rule in =buffer-url-shorten-alist=
@@ -96,9 +83,8 @@ replaces a host name:
           '(("github.com/nagy/" . "nagy/")))
 #+end_src
 
-A =Homepage:= link, a flake =URL:= field, a =Flake:= reference and an
-input source then show the short label.  The button action keeps the
-real URL.
+A =Homepage=, =URL=, =Flake= or input source value then shows the short
+label.  =RET= on the value opens the real URL.
 
 A forge reference expands first.  =github:owner/repo/rev= becomes
 =https://github.com/owner/repo/tree/rev=, and GitLab and sourcehut
@@ -107,8 +93,8 @@ follow.  A reference with an unknown prefix stays as written.
 Neither package is a dependency.  The buffers work without them and
 show the full value.
 
-The buffer text keeps the real value in a text property, so
-=thing-at-point= and Embark still see the full path and the full URL.
+The buffer text keeps the real value in the =list-value= text property,
+so =thing-at-point= and Embark still see the full path and the full URL.
 An Embark file action on a shortened store path opens the real store
 path.
 
@@ -129,7 +115,7 @@ nixos commands keep their keys, and Evil's =g= prefix stays a prefix:
 | =gb=  | open search.nixos.org          | open search.nixos.org    |
 | =gR=  | show the requisites            |                          |
 | =gd=  | visit the source position      |                          |
-| =RET= | open the output (flake view)   | open the row             |
+| =RET= | open the typed value          | open the row             |
 | =o=   |                                | open the row elsewhere   |
 | =w=   | copy the store path            | copy the row name        |
 | =e=   |                                | export the visible rows  |

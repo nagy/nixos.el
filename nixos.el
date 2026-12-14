@@ -52,7 +52,8 @@
 ;; Deep integration:
 ;;
 ;;   - `nixos-browse-mode' (major mode) powers the detail buffer with
-;;     bookmark support and a `b' key to open search.nixos.org.
+;;     a `list-detail' map, bookmark support and a `b' key to open
+;;     search.nixos.org.
 ;;
 ;;   - Browse tables: `nixos-browse-options' / `nixos-browse-packages'
 ;;     display sortable `list-mode' tables with refresh (`g'),
@@ -80,18 +81,16 @@
 (require 'json)
 (require 'goto-addr)
 (require 'list-mode)
+(require 'list-mode-detail)
 (require 'magit-section)
 (require 'thingatpt)
 (require 'cl-lib)
+(require 'url-parse)
 
 ;; Forward-declare; nix-mode is optional at compile time.
 (defvar nix-instantiate-executable)
 (defvar nix-executable)
 (declare-function display-buffer-other-window "window")
-;; Tired and buffer-url are optional: `nixos--display-path' and
-;; `nixos--display-url' guard on `fboundp'.
-(declare-function tired-shorten-path "tired-core")
-(declare-function buffer-url-pretty-print "buffer-url")
 
 (defgroup nixos nil
   "Browse NixOS options and packages."
@@ -174,63 +173,6 @@ window is narrow."
   :type 'integer
   :group 'nixos)
 
-(defcustom nixos-option-sections-hook
-  '(nixos-insert-option-title
-    nixos-insert-option-fields
-    nixos-insert-option-declarations)
-  "Functions that insert the sections of an option detail buffer.
-`nixos--display-option' runs the entries in order through
-`magit-run-section-hook'.  Drop an entry to drop a section, or
-reorder the entries to reorder the sections.
-
-An entry takes no arguments and inserts through
-`magit-insert-section'.  It reads the data of the buffer from
-`nixos--browse-data' and the other `nixos--browse-' locals.  See
-`nixos-insert-option-fields' for the shape of an entry."
-  :type '(repeat function)
-  :group 'nixos)
-
-(defcustom nixos-package-sections-hook
-  '(nixos-insert-package-title
-    nixos-insert-package-fields
-    nixos-insert-package-maintainers
-    nixos-insert-package-build-inputs
-    nixos-insert-package-native-build-inputs)
-  "Functions that insert the sections of a package detail buffer.
-`nixos--display-package' runs the entries in order through
-`magit-run-section-hook'.  Drop an entry to drop a section, or
-reorder the entries to reorder the sections.  An entry reads the
-`nixos--package-meta' alist from `nixos--browse-data'.
-
-An entry takes no arguments and inserts through
-`magit-insert-section'.  See `nixos-insert-package-fields' for the
-shape of an entry."
-  :type '(repeat function)
-  :group 'nixos)
-
-(defcustom nixos-flake-sections-hook
-  '(nixos-insert-flake-title
-    nixos-insert-flake-fields)
-  "Functions that insert the sections of a flake node buffer.
-`nixos--display-flake' runs the entries in order through
-`magit-run-section-hook'.  An entry reads the leaf hash table of
-`nix flake show --json' from `nixos--browse-data'."
-  :type '(repeat function)
-  :group 'nixos)
-
-(defcustom nixos-flake-overview-sections-hook
-  '(nixos-insert-flake-metadata
-    nixos-insert-flake-inputs
-    nixos-insert-flake-outputs)
-  "Functions that insert the sections of a flake overview buffer.
-`nixos--display-flake-overview' runs the entries in order through
-`magit-run-section-hook'.  An entry reads a plist of `:ref',
-`:cache', `:meta' and `:inputs' from `nixos--browse-data'."
-  :type '(repeat function)
-  :group 'nixos)
-
-
-
 ;;; Faces
 
 (defface nixos-package-name
@@ -241,7 +183,7 @@ Inherits from `package-name' when available, otherwise `bold'."
 
 (defface nixos-field-label
   '((t :inherit (package-help-section-name bold)))
-  "Face for field labels in nixos detail buffers.
+  "Face for option group headings in browse tables.
 Inherits from `package-help-section-name' when available."
   :group 'nixos)
 
@@ -533,22 +475,21 @@ ACTION."
 
 (defvar-keymap nixos-browse-mode-map
   :doc "Keymap for `nixos-browse-mode'.
-The fold keys, the section motions and the visibility levels come
-from `magit-section-mode-map'."
-  :parent magit-section-mode-map
+The detail keys, fold keys and typed value keys come from
+`list-detail-mode-map'."
+  :parent list-detail-mode-map
   "b" #'nixos-browse-search-url
   "r" #'nixos-browse-show-requisites
   "w" #'nixos-browse-copy-store-path)
 
-(define-derived-mode nixos-browse-mode magit-section-mode "NixOS-Browse"
+(define-derived-mode nixos-browse-mode list-detail-mode "NixOS-Browse"
   "Major mode for browsing NixOS option / package details.
 
 \\{nixos-browse-mode-map}
-The buffer is a tree of sections, so it answers like a Magit buffer:
-\\[magit-section-toggle] folds the section at point, `n' and `p' move
-between sections, `^' goes to the parent section and `1' to `4' show
-that many levels.  The section hooks decide which sections appear;
-see `nixos-option-sections-hook'."
+The buffer prints the detail map of its row through
+`list-detail-mode'.  \\[magit-section-toggle] folds the section at
+point, `n' and `p' move between lines, `RET' opens the typed value
+at point, `b' opens the search URL and `r' shows the requisites."
   :interactive nil
   (setq-local bookmark-make-record-function #'nixos--bookmark-make-record)
   (setq-local revert-buffer-function #'nixos-browse-refresh)
@@ -557,21 +498,6 @@ see `nixos-option-sections-hook'."
   ;; nixpkgs root, so the directory of the buffer is not the directory
   ;; that the mode body sees.
   (setq-local list-buffers-directory nil)
-  ;; A marker per section end makes a render quadratic in the number of
-  ;; sections, and a flake overview holds one section per output.  The
-  ;; buffer inserts once and then only reads, so plain positions serve
-  ;; until the next render rebuilds them.  A heading therefore writes
-  ;; its count into its own text, before the children exist, and never
-  ;; ends with a colon: `magit-insert-child-count' rewrites such a
-  ;; heading after its children have recorded their positions.
-  (setq-local magit-section-inhibit-markers t)
-  ;; A display line can shorten a path or a URL, so a text property
-  ;; keeps the real value.  `thing-at-point' reads that property
-  ;; through the providers, and so does an Embark target finder.
-  (setq-local thing-at-point-provider-alist
-              (append '((url . nixos--url-at-point)
-                        (filename . nixos--path-at-point))
-                      thing-at-point-provider-alist))
   ;; A description, an example and a flake description can hold a URL.
   ;; `goto-address-mode' marks it with an overlay, so the text of the
   ;; buffer stays plain and the URL opens with its own keys.
@@ -604,17 +530,15 @@ this enum for a new origin.  Do not add a parallel boolean flag.")
 Used by `nixos-browse-refresh' and bookmarks to re-run
 `nix flake show' for the same flake.")
 
+(defvar-local nixos--flake-input-indent 2
+  "Spaces that one level adds in a flake input tree.
+The flake overview keeps `list-detail-indent' at zero and indents
+its input tree through this value instead.")
+
 (defvar-local nixos--browse-position nil
   "Source position (`meta.position') of the package in the current buffer.
 The value is a string of the form \"/nix/store/.../package.nix:LINE\",
 or nil when the package has no such field.")
-
-(defvar-local nixos--browse-data nil
-  "The data that the section inserters of the current buffer read.
-An option buffer holds the option hash table, a package buffer the
-`nixos--package-meta' alist, a flake node buffer the leaf hash table
-of `nix flake show --json', and a flake overview buffer a plist of
-`:ref', `:cache', `:meta' and `:inputs'.")
 
 (defun nixos--browse-setup (type name &optional out-path source position)
   "Configure the current buffer for browsing TYPE (option or package) NAME.
@@ -628,23 +552,42 @@ POSITION is the package's `meta.position' string, if any."
         nixos--browse-position position))
 
 
-;;; Sections
+;;; Detail rows and maps
 
-;; A detail buffer is a tree of `magit-section' sections, so it folds,
-;; highlights and moves like a Magit buffer.  Every section carries a
-;; value that a later render finds again, and `magit-section' restores
-;; the folds of a reader through `magit-section-visibility-cache'.  A
-;; value therefore stays stable across renders and unique among its
-;; siblings: the module path of a flake input and not its bare name,
-;; because one lock node can sit under two parents.  The
-;; section hooks below decide which sections a buffer holds, so a user
-;; reorders or drops a section with `setopt' instead of editing the
-;; package.
+(cl-defstruct (nixos-detail-row (:include list-row)
+                                (:constructor nixos-detail-row-create))
+  "Row that supplies the detail map of one nixos detail buffer.
+TYPE is `option', `package', `flake' or `flake-overview'.  NAME
+is the option, package or flake path name, or the flake reference
+for an overview.  DATA is the option hash table, the package info
+alist, the flake leaf hash table, or the overview plist of `:ref',
+`:cache', `:meta' and `:inputs'.  SOURCE, POSITION and REF hold
+the origin fields of the browse locals."
+  type name data source position ref)
 
-(defun nixos--field-key (label)
-  "Return LABEL without its padding and its trailing colon."
-  (declare (pure t) (side-effect-free t))
-  (string-trim-right label "[ \t:]+"))
+(cl-defmethod list-row-details ((row nixos-detail-row))
+  "Return the detail map of ROW."
+  (pcase (nixos-detail-row-type row)
+    ('option
+     (nixos--option-details (nixos-detail-row-name row)
+                            (nixos-detail-row-data row)))
+    ('package
+     (nixos--package-details (nixos-detail-row-name row)
+                             (nixos-detail-row-data row)
+                             (nixos-detail-row-position row)))
+    ('flake
+     (nixos--flake-details (nixos-detail-row-name row)
+                           (nixos-detail-row-data row)
+                           (nixos-detail-row-ref row)))
+    ('flake-overview
+     (let ((data (nixos-detail-row-data row)))
+       (nixos--flake-overview-details
+        (plist-get data :ref)
+        (plist-get data :cache)
+        (plist-get data :meta)
+        (plist-get data :inputs))))
+    (_ (user-error "Unknown detail row type %S"
+                   (nixos-detail-row-type row)))))
 
 (defun nixos--propertize (string face)
   "Return STRING painted with FACE under both face properties.
@@ -655,135 +598,112 @@ buffer, and fontification removes a plain `face' property."
   (declare (pure t) (side-effect-free t))
   (propertize string 'face face 'font-lock-face face))
 
-(defconst nixos--field-label-width 14
-  "Width of a field label, in columns.
-The labels line up with their values, so `Version:' and
-`Description:' keep their values in the same column.")
+(defun nixos--link-key (text action help)
+  "Return TEXT as a detail map key that visits ACTION.
+HELP is the help text of the key."
+  (list-value-text (list-link-create :text text :action action :help help)))
 
-(defun nixos--field-label (label &optional width)
-  "Return LABEL padded to WIDTH columns, plus a separating space.
-WIDTH defaults to `nixos--field-label-width', and a caller that
-needs more room, such as a flake overview that holds a
-`Last modified:' label, passes a wider value."
-  (format (format "%%-%ds" (or width nixos--field-label-width)) label))
+(defconst nixos--flake-forge-hosts
+  '(("github" . "https://github.com")
+    ("gitlab" . "https://gitlab.com")
+    ("sourcehut" . "https://git.sr.ht"))
+  "Forge prefixes of a flake reference, as (NAME . HOST) conses.")
 
-(defun nixos--heading (text &optional count)
-  "Return TEXT as the heading of a group section.
-COUNT is the number of items of the group.  A positive COUNT goes
-into the heading when `magit-section-show-child-count' is non-nil,
-under the `magit-section-child-count' face, as a Magit heading
-paints its count.  A caller inserts the result before its children,
-so the number never shifts a position.
+(defun nixos--forge-ref-url (ref)
+  "Return the web URL of flake reference REF, or nil.
+REF names an input, as `github:OWNER/REPO', with an optional pinned
+REV as a third path segment.  GitHub, GitLab and sourcehut expand,
+and a pin points at the commit page of its forge.  A REF with another
+prefix, a query, or a wrong shape returns nil, so the caller keeps the
+literal reference."
+  (when (and (stringp ref) (not (string-search "?" ref)))
+    (let* ((colon (string-search ":" ref))
+           (forge (and colon (substring ref 0 colon)))
+           (host (cdr (assoc forge nixos--flake-forge-hosts)))
+           (parts (and colon (split-string (substring ref (1+ colon)) "/"))))
+      (when (and host
+                 (memq (length parts) '(2 3))
+                 (not (cl-some #'string-empty-p parts)))
+        (let ((owner (nth 0 parts))
+              (repo (nth 1 parts))
+              (rev (nth 2 parts))
+              (tree (if (equal forge "gitlab") "-/tree/" "tree/")))
+          (if rev
+              (format "%s/%s/%s/%s%s" host owner repo tree rev)
+            (format "%s/%s/%s" host owner repo)))))))
 
-The face of TEXT is the one every Magit heading carries, so a group
-reads like a section of a Magit buffer.  Both `face' and
-`font-lock-face' name it, as a Magit heading is painted.  TEXT
-carries no colon, because a Magit heading carries none either: a
-field label ends with one and a heading does not."
-  (concat (nixos--propertize text 'magit-section-heading)
-          (if (and count (> count 0) magit-section-show-child-count)
-              (nixos--propertize (format " (%d)" count)
-                                 'magit-section-child-count)
-            "")))
+(defun nixos--url-value (url)
+  "Return URL as a typed URL value, or as plain text when it names no URL.
+A URL is any string whose expanded form has a URI scheme, either
+followed by `://` or a slash, or a Nix forge reference, including
+one with a query that `nixos--forge-ref-url' leaves unexpanded."
+  (let ((expanded (and (stringp url)
+                       (or (nixos--forge-ref-url url) url))))
+    (if (and expanded
+             (or (string-match-p "\\`[a-zA-Z][a-zA-Z0-9+.-]*:\\(?://\\|/\\)"
+                                 expanded)
+                 (string-match-p "\\`\\(github\\|gitlab\\|sourcehut\\):"
+                                 expanded)))
+        (url-generic-parse-url expanded)
+      url)))
 
-(defun nixos--node-heading (text)
-  "Return TEXT as the heading of a node section.
-The face is `default', so a node reads as plain content of the group
-above it.  A node folds, but it is not a bold section heading."
-  (nixos--propertize text 'default))
+(defun nixos--reference-value (ref)
+  "Return REF as a typed URL or path value, or as plain text."
+  (if (not (stringp ref))
+      ref
+    (let ((url (nixos--url-value ref)))
+      (cond
+       ((eq (type-of url) 'url) url)
+       ((string-match-p "\\`[/~]" ref)
+        (list-path-create :path ref))
+       (t ref)))))
 
-(defun nixos--insert-group-heading (label count)
-  "Insert the heading of a group section for LABEL.
-COUNT is the number of items in the group.  The heading carries the
-number when `magit-section-show-child-count' is non-nil, and the
-number goes in before the children exist, so no position shifts."
-  (magit-insert-heading (nixos--heading label count)))
+(defun nixos--position-parts (position)
+  "Return (FILE LINE COLUMN) for POSITION, or nil."
+  (when (and (stringp position)
+             (string-match
+              "\\`\\(.+?\\):\\([0-9]+\\)\\(?::\\([0-9]+\\)\\)?\\'"
+              position))
+    (list (match-string 1 position)
+          (string-to-number (match-string 2 position))
+          (and (match-string 3 position)
+               (string-to-number (match-string 3 position))))))
 
-(defun nixos--insert-title (label &rest parts)
-  "Insert the title section with imenu LABEL and heading PARTS.
-PARTS are strings that carry their own face."
-  (magit-insert-section (nixos-title label)
-    (magit-insert-heading (apply #'concat parts))))
+(defun nixos--position-file (position)
+  "Return the file that POSITION names, or POSITION itself.
+POSITION is a `FILE:LINE[:COLUMN]' string from `meta.position'."
+  (if-let* ((parts (nixos--position-parts position)))
+      (car parts)
+    position))
 
-(defun nixos--render (type hook)
-  "Render the current browse buffer as a tree of TYPE sections.
-HOOK names the variable that lists the inserters, for example
-`nixos-option-sections-hook'.  Records the line of point before the
-erase and restores it afterwards, and keeps the folds of a reader,
-because `magit-section' keeps the visibility of a section by its
-value."
-  (let ((record (nixos--point-record)))
-    (let ((inhibit-read-only t))
-      (erase-buffer)
-      (magit-insert-section (nixos-detail type)
-        (magit-run-section-hook hook))
-      (set-buffer-modified-p nil))
-    ;; Show the root section with the visibility cache off, so the cache
-    ;; holds an entry only for a section that a reader folded, and the
-    ;; hook that reads the cache stays cheap.
-    (let ((magit-section-cache-visibility nil))
-      (magit-section-show magit-root-section))
-    (nixos--restore-record record)))
+(defun nixos--position-value (position)
+  "Return POSITION as a `list-path' value, or nil."
+  (when (and (stringp position) (not (string-empty-p position)))
+    (if-let* ((parts (nixos--position-parts position)))
+        (list-path-create :path (nth 0 parts)
+                          :line (nth 1 parts)
+                          :column (nth 2 parts))
+      (list-path-create :path position))))
 
-(defun nixos--browse-imenu-index ()
-  "Return an imenu index of the title, the fields and the groups.
-The nodes of a flake overview stay out of the index, because a big
-flake holds one section per output and the menu would flood."
-  (let (index)
-    (magit-map-sections
-     (lambda (section)
-       (when (memq (oref section type) '(nixos-title nixos-field nixos-group))
-         (push (cons (oref section value) (oref section start)) index))))
-    (sort index (lambda (a b) (< (cdr a) (cdr b))))))
-
-
-;;; Option sections
-
-(defun nixos-insert-option-title ()
-  "Insert the title section of an option buffer."
-  (nixos--insert-title nixos--browse-name
-                       (nixos--propertize nixos--browse-name 'nixos-package-name)))
-
-(defun nixos-insert-option-fields ()
-  "Insert the fields of an option buffer."
-  (let ((data nixos--browse-data))
-    (nixos--field "Type:" (gethash "type" data))
-    (nixos--field "Default:"
-                  (nixos--value-to-string (gethash "default" data)))
-    (let ((desc (gethash "description" data)))
-      (when (and desc (not (eq desc :null)))
-        (nixos--field "Description:" desc 'nixos-description)))
-    (nixos--field "Example:"
-                  (nixos--value-to-string (gethash "example" data)))))
-
-(defun nixos-insert-option-declarations ()
-  "Insert the Declared by section of an option buffer."
-  (let ((decls (gethash "declarations" nixos--browse-data)))
-    (when (and decls (not (eq decls :null)))
-      ;; The declaration list can run long, so it folds.
-      (let ((list (if (vectorp decls) (append decls nil) decls)))
-        (magit-insert-section (nixos-group "Declared by")
-          (nixos--insert-group-heading "Declared by" (length list))
-          (dolist (d list)
-            (insert "  " d "\n")))))))
-
-
-;;; Package sections
-
-(defun nixos-insert-package-title ()
-  "Insert the title section of a package buffer."
-  (nixos--insert-title "Name"
-                       (nixos--propertize (nixos--field-label "Name:")
-                                          'nixos-field-label)
-                       (nixos--propertize nixos--browse-name
-                                          'nixos-package-name)))
-
-(defun nixos--store-path-face (path)
-  "Return the face of PATH, by its status on disk."
-  (declare (side-effect-free t))
-  (cond ((file-directory-p path) 'dired-directory)
-        ((file-exists-p path) nil)
-        (t 'error)))
+(defun nixos--option-details (name data)
+  "Return the detail map of option NAME with DATA."
+  (append
+   (list (cons "Name" (list-cell name 'nixos-package-name))
+         (cons "Type" (or (gethash "type" data) ""))
+         (cons "Default" (nixos--value-to-string (gethash "default" data))))
+   (when-let* ((desc (gethash "description" data))
+               ((not (eq desc :null))))
+     (list (cons "Description" (list-cell desc 'nixos-description))))
+   (list (cons "Example"
+               (nixos--value-to-string (gethash "example" data))))
+   (let ((decls (gethash "declarations" data)))
+     (when (and decls (not (eq decls :null)))
+       (let ((items (mapcar (lambda (decl) (cons decl nil))
+                            (if (vectorp decls)
+                                (append decls nil)
+                              decls))))
+         (when items
+           (list (cons "Declared by" items))))))))
 
 (defun nixos--license-string (license)
   "Return the display string of LICENSE from the metadata of a package."
@@ -793,309 +713,288 @@ flake holds one section per output and the menu would flood."
         ((stringp license) license)
         (t (nixos--value-to-string license))))
 
-(defun nixos-insert-package-fields ()
-  "Insert the fields of a package buffer."
-  (let* ((info nixos--browse-data)
-         (meta (alist-get 'meta info))
+(defun nixos--build-input-details (deps)
+  "Return the detail section map of build input vector DEPS.
+Duplicate input names get a numbered suffix, because a detail map
+resolves a key to one value and the key must stay unique."
+  (when (and (vectorp deps) (> (length deps) 0))
+    (let ((counts (make-hash-table :test #'equal))
+          (used (make-hash-table :test #'equal)))
+      (mapcar
+       (lambda (dep)
+         (let* ((name (gethash "name" dep))
+                (store (gethash "storePath" dep))
+                (base (or name "???"))
+                (count (1+ (gethash base counts 0)))
+                (label (if (= count 1) base (format "%s (%d)" base count))))
+           (while (gethash label used)
+             (setq count (1+ count)
+                   label (format "%s (%d)" base count)))
+           (puthash base count counts)
+           (puthash label t used)
+           (if name
+               (cons (nixos--link-key
+                      label
+                      (lambda () (nixos-package name))
+                      (format "Browse package: %s" name))
+                     (and store (list-path-create :path store)))
+             (cons label nil))))
+       (append deps nil)))))
+
+(defun nixos--package-details (name info position)
+  "Return the detail map of package NAME with INFO and POSITION."
+  (let* ((meta (alist-get 'meta info))
          (out-path (alist-get 'outPath info))
-         (position (alist-get 'position info)))
-    (when out-path
-      (nixos--field "Store path:"
-                    (nixos--propertize
-                     (nixos--display-path out-path)
-                     (nixos--store-path-face out-path)))
-      (when (and (null nixos--browse-source) (file-directory-p out-path))
-        (setq default-directory (file-name-as-directory out-path))))
-    (when meta
-      (let ((desc (gethash "description" meta)))
-        (when (and desc (not (eq desc :null)))
-          (nixos--field "Description:" desc 'nixos-description)))
-      (nixos--field "Version:"
-                    (or (gethash "version" meta)
-                        (alist-get 'version info)
-                        "")
-                    'nixos-version)
-      (let ((homepage (gethash "homepage" meta)))
-        (when (and homepage (not (eq homepage :null)))
-          (nixos--link "Homepage:" homepage)))
-      (let ((repo (alist-get 'repository info)))
+         (version (alist-get 'version info))
+         (repo (alist-get 'repository info))
+         (details (list (cons "Name" (list-cell name 'nixos-package-name)))))
+    (cl-flet ((add (label value)
+                (push (cons label value) details)))
+      (when out-path
+        (add "Store path" (list-path-create :path out-path)))
+      (when meta
+        (let ((desc (gethash "description" meta)))
+          (when (and desc (not (eq desc :null)))
+            (add "Description" (list-cell desc 'nixos-description))))
+        (add "Version"
+             (list-cell (or (gethash "version" meta) version "")
+                        'nixos-version))
+        (let ((homepage (gethash "homepage" meta)))
+          (when (and homepage (not (eq homepage :null)))
+            (add "Homepage" (nixos--url-value homepage))))
         (when (and repo (stringp repo) (not (string-empty-p repo)))
-          (nixos--link "Repository:" repo)))
-      (when (and position (stringp position) (not (string-empty-p position)))
-        ;; The position takes a line of its own, so it carries no label.
-        (magit-insert-section (nixos-field "Position")
-          (insert-text-button (nixos--display-position position)
-                              'action (lambda (_) (find-file-at-point position))
-                              'follow-link t
-                              'help-echo (format "Visit source: %s" position))
-          (insert "\n")))
-      (let ((license (gethash "license" meta)))
-        (when license
-          (nixos--field "License:" (nixos--license-string license)
-                        'nixos-license))))))
+          (add "Repository" (nixos--url-value repo)))
+        (when-let* ((pos (nixos--position-value position)))
+          (add "Position" pos))
+        (let ((license (gethash "license" meta)))
+          (when license
+            (add "License"
+                 (list-cell (or (nixos--license-string license) "")
+                            'nixos-license)))))
+      (let ((maintainers (and meta (gethash "maintainers" meta))))
+        (when (and maintainers (not (eq maintainers :null)))
+          (let ((items (delq nil
+                             (mapcar (lambda (m)
+                                       (when (hash-table-p m)
+                                         (cons (or (gethash "name" m) "")
+                                               nil)))
+                                     (if (vectorp maintainers)
+                                         (append maintainers nil)
+                                       maintainers)))))
+            (when items
+              (add "Maintainers" items)))))
+      (when-let* ((inputs (nixos--build-input-details
+                           (alist-get 'buildInputs info))))
+        (add "Build Inputs" inputs))
+      (when-let* ((inputs (nixos--build-input-details
+                           (alist-get 'nativeBuildInputs info))))
+        (add "Native Build Inputs" inputs)))
+    (nreverse details)))
 
-(defun nixos-insert-package-maintainers ()
-  "Insert the Maintainers section of a package buffer."
-  (let* ((meta (alist-get 'meta nixos--browse-data))
-         (maintainers (and meta (gethash "maintainers" meta))))
-    (when (and maintainers (not (eq maintainers :null)))
-      ;; The maintainer list can run long, so it folds.
-      (let ((list (if (vectorp maintainers)
-                      (append maintainers nil)
-                    maintainers)))
-        (magit-insert-section (nixos-group "Maintainers")
-          (nixos--insert-group-heading "Maintainers" (length list))
-          (dolist (m list)
-            (when (hash-table-p m)
-              (insert "  " (or (gethash "name" m) "") "\n"))))))))
+(defun nixos--flake-details (name data ref)
+  "Return the detail map of flake node NAME with DATA and REF."
+  (append
+   (when-let* ((type (gethash "type" data)))
+     (list (cons "Type" type)))
+   (list (cons "Path" name))
+   (when-let* ((node-name (gethash "name" data))
+               ((not (eq node-name :null))))
+     (list (cons "Name" node-name)))
+   (when-let* ((desc (gethash "description" data))
+               ((not (eq desc :null)))
+               ((not (string-empty-p desc))))
+     (list (cons "Description" (list-cell desc 'nixos-description))))
+   (when ref
+     (list (cons "Flake" (nixos--reference-value ref))))))
 
-(defun nixos--build-input-width (info)
-  "Return the width of the widest build input name of INFO.
-Both input lists share one width, so the store paths of the two
-sections line up."
-  (declare (side-effect-free t))
-  (let ((width 0))
-    (dolist (key '(buildInputs nativeBuildInputs))
-      (let ((deps (alist-get key info)))
-        (when (vectorp deps)
-          (dolist (dep (append deps nil))
-            (when-let* ((name (gethash "name" dep)))
-              (setq width (max width (string-width name))))))))
-    width))
+(defun nixos--flake-metadata-details (meta)
+  "Return the detail map fields from flake metadata META.
+META is the hash table from `nix flake metadata --json', or nil."
+  (and (hash-table-p meta)
+       (let ((desc (gethash "description" meta))
+             (path (gethash "path" meta))
+             (url (gethash "url" meta))
+             (rev (gethash "revision" meta))
+             (last (gethash "lastModified" meta)))
+         (delq nil
+               (list
+                (when (and desc (not (string-empty-p desc)))
+                  (cons "Description" (list-cell desc 'nixos-description)))
+                (when (and path (not (string-empty-p path)))
+                  (cons "Path" (list-path-create :path path
+                                                  :kind 'directory)))
+                (when (and url (not (string-empty-p url)))
+                  (cons "URL" (nixos--url-value url)))
+                (when (and rev (not (string-empty-p rev)))
+                  (cons "Revision" (list-cell rev 'nixos-revision)))
+                (when (and last (not (eq last :null)))
+                  (cons "Last modified"
+                        (list-cell
+                         (format-time-string "%Y-%m-%d %H:%M"
+                                             (seconds-to-time last))
+                         'nixos-date))))))))
 
-(defun nixos--insert-build-inputs (key label)
-  "Insert the input list KEY of a package buffer under LABEL."
-  (let ((deps (alist-get key nixos--browse-data)))
-    (when (and deps (vectorp deps) (> (length deps) 0))
-      (insert "\n")
-      ;; The input list can run long, so it folds.
-      (magit-insert-section (nixos-group label)
-        (nixos--insert-group-heading label (length deps))
-        (let ((width (nixos--build-input-width nixos--browse-data)))
-          (dolist (dep (append deps nil))
-            (let ((dep-name (gethash "name" dep))
-                  (dep-store (gethash "storePath" dep)))
-              (if dep-name
-                  (progn
-                    (insert-text-button dep-name
-                                        'action
-                                        (lambda (_) (nixos-package dep-name))
-                                        'follow-link t
-                                        'face 'link
-                                        'font-lock-face 'link
-                                        'help-echo
-                                        (format "Browse package: %s" dep-name))
-                    (when dep-store
-                      (insert (make-string
-                               (+ (- width (string-width dep-name)) 2)
-                               ?\s))
-                      (insert (nixos--propertize
-                               (nixos--display-path dep-store)
-                               (nixos--store-path-face dep-store)))))
-                (insert "???")))
-            (insert "\n")))))))
+(defun nixos--flake-input-source (node)
+  "Return the source of input NODE as typed display text, or nil.
+The source is formatted from the node's \"locked\"/\"original\"
+attrsets.  For github inputs this is \"github:OWNER/REPO/REV\"; for
+local path/file inputs the path abbreviates.  When a lastModified
+timestamp is present, the date is appended in parens."
+  (when (hash-table-p node)
+    (let* ((locked (gethash "locked" node))
+           (orig (gethash "original" node))
+           (type (or (and (hash-table-p locked) (gethash "type" locked))
+                     (and (hash-table-p orig) (gethash "type" orig))))
+           (owner (and (hash-table-p locked) (gethash "owner" locked)))
+           (repo (and (hash-table-p locked) (gethash "repo" locked)))
+           (rev (and (hash-table-p locked) (gethash "rev" locked)))
+           (url (or (and (hash-table-p locked) (gethash "url" locked))
+                    (and (hash-table-p orig) (gethash "url" orig))))
+           (last (and (hash-table-p locked) (gethash "lastModified" locked)))
+           (src (cond
+                 ((and (equal type "github") owner repo rev)
+                  (format "github:%s/%s/%s" owner repo rev))
+                 ((stringp url)
+                  (if (string-prefix-p "file://" url)
+                      (url-unhex-string (substring url 7))
+                    url))
+                 (t nil))))
+      (when src
+        (let ((text (list-value-text (nixos--reference-value src))))
+          (if (and last (not (eq last :null)))
+              (concat text " ("
+                      (list-cell
+                       (format-time-string "%Y-%m-%d %H:%M:%S"
+                                           (seconds-to-time last))
+                       'nixos-date)
+                      ")")
+            text))))))
 
-(defun nixos-insert-package-build-inputs ()
-  "Insert the Build Inputs section of a package buffer."
-  (nixos--insert-build-inputs 'buildInputs "Build Inputs"))
+(defun nixos--flake-input-tree (nodes root)
+  "Return the input tree of NODES rooted at ROOT.
+NODES is the \"locks.nodes\" hash table and ROOT the node id of the
+flake itself.  Each node is (NAME SOURCE CHILDREN...), where SOURCE
+is the source of the input or nil, and each child has the same
+shape.  An input that follows another input renders as (NAME follows
+PATH), where PATH names every component of the lock entry that the
+input follows."
+  (cl-labels ((inputs-of (node)
+                (and (hash-table-p node) (gethash "inputs" node)))
+              (names-of (inputs)
+                (and inputs
+                     (sort (let (names)
+                             (maphash (lambda (name _) (push name names))
+                                      inputs)
+                             names)
+                           #'string<)))
+              (walk (node-id visited)
+                (let* ((inputs (inputs-of (gethash node-id nodes)))
+                       (names (names-of inputs)))
+                  (mapcar
+                   (lambda (name)
+                     (let ((value (gethash name inputs)))
+                       (if (vectorp value)
+                           (list name 'follows
+                                 (mapconcat #'identity value "/"))
+                         (let ((child (gethash value nodes)))
+                           (append (list name (nixos--flake-input-source child))
+                                   (unless (or (null value)
+                                               (member value visited))
+                                     (walk value (cons value visited))))))))
+                   names))))
+    (walk root (list root))))
 
-(defun nixos-insert-package-native-build-inputs ()
-  "Insert the Native Build Inputs section of a package buffer."
-  (nixos--insert-build-inputs 'nativeBuildInputs "Native Build Inputs"))
+(defun nixos--flake-inputs (meta)
+  "Return the input tree of the flake metadata META, or nil."
+  (and (hash-table-p meta)
+       (let ((locks (gethash "locks" meta)))
+         (and (hash-table-p locks)
+              (nixos--flake-input-tree (gethash "nodes" locks)
+                                       (gethash "root" locks))))))
 
+(defun nixos--flake-input-details (nodes &optional depth)
+  "Return the detail map tree of flake input NODES at DEPTH.
+Each key carries one `nixos--flake-input-indent' per level, because
+the flake overview keeps `list-detail-indent' at zero so the
+top-level input items stay flush."
+  (let ((prefix (make-string (* (or depth 0) nixos--flake-input-indent)
+                             ?\s)))
+    (mapcar
+     (lambda (node)
+       (let* ((name (car node))
+              (source (cadr node))
+              (children (unless (eq source 'follows) (cddr node)))
+              (label (cond
+                      ((eq source 'follows)
+                       (format "%s follows input '%s'" name (nth 2 node)))
+                      (source (concat name ": " source))
+                      (t name))))
+         (cons (concat prefix label)
+               (when children
+                 (nixos--flake-input-details
+                  children (1+ (or depth 0)))))))
+     nodes)))
 
-;;; Flake sections
-
-(defun nixos-insert-flake-title ()
-  "Insert the title section of a flake node buffer."
-  (nixos--insert-title nixos--browse-name
-                       (nixos--propertize nixos--browse-name 'nixos-package-name)))
-
-(defun nixos-insert-flake-fields ()
-  "Insert the fields of a flake node buffer."
-  (let ((data nixos--browse-data)
-        (ref nixos--browse-flake-ref))
-    (when-let* ((type (gethash "type" data)))
-      (nixos--field "Type:" type))
-    (nixos--field "Path:" nixos--browse-name)
-    (let ((node-name (gethash "name" data)))
-      (when (and node-name (not (eq node-name :null)))
-        (nixos--field "Name:" node-name)))
-    (let ((desc (gethash "description" data)))
-      (when (and desc (not (eq desc :null)) (not (string-empty-p desc)))
-        (nixos--field "Description:" desc 'nixos-description)))
-    (when ref
-      (nixos--field "Flake:" (nixos--display-url ref)))))
-
-
-;;; Flake overview sections
-
-(defun nixos--flake-label-width (fields)
-  "Return the label width of a flake overview buffer.
-FIELDS is the metadata alist.  The width holds the longest label
-plus one space, so every value starts on the same column."
-  (1+ (apply #'max
-             (mapcar #'string-width
-                     (cons "Flake:" (mapcar #'car fields))))))
-
-(defun nixos-insert-flake-metadata ()
-  "Insert the Flake title and the metadata fields of an overview buffer."
-  (let* ((data nixos--browse-data)
-         (fields (nixos--flake-metadata-fields (plist-get data :meta)))
-         (width (nixos--flake-label-width fields)))
-    (nixos--insert-title "Flake"
-                         (nixos--propertize (nixos--field-label "Flake:" width)
-                                            'nixos-field-label)
-                         (nixos--propertize
-                          (nixos--display-url (plist-get data :ref))
-                          'nixos-package-name))
-    (dolist (field fields)
-      (nixos--field (car field) (cdr field) nil width))))
-
-(defun nixos-insert-flake-inputs ()
-  "Insert the Inputs section of a flake overview buffer."
-  (when-let* ((nodes (plist-get nixos--browse-data :inputs)))
-    (insert "\n")
-    ;; The input tree can run long, so it folds.
-    (magit-insert-section (nixos-group "Inputs")
-      (nixos--insert-group-heading "Inputs" (length nodes))
-      (nixos-insert-flake-input-nodes
-       nodes "" 0 (1+ (nixos--flake-input-column nodes 0))))))
-
-(defun nixos--flake-input-label (node)
-  "Return the label NODE puts before its source, or nil for none.
-A node of the form (NAME follows TEXT) carries no source."
-  (let ((source (cadr node)))
-    (if (eq source 'follows)
-        nil
-      (concat (car node) (and source ":")))))
-
-(defun nixos--flake-input-column (nodes depth)
-  "Return the column after the widest label of NODES at DEPTH.
-The column counts the indent, so a caller pads a label of a node at
-DEPTH by the column less that indent, and every source of the tree
-starts on the same column."
-  (let ((column 0))
-    (dolist (node nodes column)
-      (when-let* ((label (nixos--flake-input-label node)))
-        (setq column (max column (+ (* 2 depth) (string-width label)))))
-      (unless (eq (cadr node) 'follows)
-        (setq column (max column
-                          (nixos--flake-input-column (cddr node) (1+ depth))))))))
-
-(defun nixos-insert-flake-input-nodes (nodes path depth &optional column)
-  "Insert the flake input NODES under section PATH at DEPTH.
-COLUMN defaults to the widest label of NODES plus a space.  A caller
-that inserts a whole tree passes the column of the tree, so the
-sources of every level line up.  Each node is (NAME SOURCE
-CHILDREN...), and a node that follows another input is (NAME follows
-TEXT).  The value of a section is the full path of its node, so a
-fold survives a render."
-  (let ((column (or column (1+ (nixos--flake-input-column nodes depth)))))
-    (dolist (node nodes)
-      (let* ((name (car node))
-             (source (cadr node))
-             (identity (if (string-empty-p path) name (concat path "/" name))))
-        (magit-insert-section (nixos-input identity)
-          (magit-insert-heading
-           (nixos--node-heading
-            (concat (make-string (* 2 depth) ?\s)
-                    (cond ((eq source 'follows)
-                           (format "%s follows input '%s'" name (nth 2 node)))
-                          (source (concat
-                                   (format (format "%%-%ds"
-                                                   (- column (* 2 depth)))
-                                           (concat name ":"))
-                                   source))
-                          (t name)))))
-          (unless (eq source 'follows)
-            (nixos-insert-flake-input-nodes (cddr node) identity (1+ depth)
-                                            column)))))))
-
-(defun nixos-insert-flake-outputs ()
-  "Insert the Outputs section of a flake overview buffer."
-  (let* ((data nixos--browse-data)
-         (cache (plist-get data :cache))
-         (ref (plist-get data :ref))
-         (names (sort (hash-table-keys cache) #'string<))
-         (max-path (if names
-                       (apply #'max (mapcar #'string-width names))
-                     0))
+(defun nixos--flake-output-details (cache ref)
+  "Return the detail section map of the outputs of CACHE and REF."
+  (let* ((names (sort (hash-table-keys cache) #'string<))
          (max-type (apply #'max
                           0
                           (mapcar (lambda (name)
-                                    (let ((type (gethash "type"
-                                                         (gethash name cache))))
-                                      (if type (string-width type) 0)))
+                                    (let ((node (gethash name cache)))
+                                      (if-let* ((type (gethash "type" node)))
+                                          (string-width type)
+                                        0)))
                                   names))))
-    (insert "\n")
-    ;; The count changes with the flake, so the heading shows it and
-    ;; the section keeps a plain value, so a fold survives a new output.
-    (magit-insert-section (nixos-group "Outputs")
-      (nixos--insert-group-heading "Outputs" (length names))
-      (dolist (name names)
-        (magit-insert-section (nixos-output name)
-          (let* ((node (gethash name cache))
-                 (type (gethash "type" node))
-                 (desc (nixos--trim-description (nixos--slurp-description node))))
-            (insert-text-button name
-                                'action
-                                (lambda (_)
-                                  (nixos--display-flake name node ref))
-                                'follow-link t
-                                'face 'link
-                                'font-lock-face 'link
-                                'help-echo (format "View output: %s" name)
-                                'button-data name)
-            (insert (make-string (+ 1 (- max-path (string-width name))) ?\s))
-            (when type
-              (insert (nixos--propertize type 'nixos-field-label))
-              (when desc
-                (insert (make-string (+ 1 (- max-type (string-width type)))
-                                     ?\s))))
-            (when desc
-              (insert (nixos--propertize desc 'nixos-description)))
-            (insert "\n")))))))
+    (mapcar
+     (lambda (name)
+       (let* ((node (gethash name cache))
+              (type (gethash "type" node))
+              (desc (nixos--trim-description (nixos--slurp-description node)))
+              (action (lambda () (nixos--display-flake name node ref)))
+              (help (format "View output: %s" name))
+              (value (cond
+                      ((and type desc)
+                       (list-cell
+                        type 'nixos-field-label
+                        (make-string (+ 1 (- max-type (string-width type))) ?\s)
+                        'default
+                        desc 'nixos-description))
+                      (type (list-cell type 'nixos-field-label))
+                      (desc (list-cell desc 'nixos-description))
+                      (t nil))))
+         (cons (nixos--link-key name action help)
+               (and value
+                    (list-link-create :text value
+                                      :action action
+                                      :help help)))))
+     names)))
 
+(defun nixos--flake-overview-details (ref cache meta inputs)
+  "Return the detail map of a flake overview for REF.
+CACHE holds the outputs, META the flake metadata and INPUTS the
+input tree."
+  (append
+   (list (cons "Flake" (nixos--reference-value ref)))
+   (nixos--flake-metadata-details meta)
+   (when-let* ((input-details (nixos--flake-input-details inputs)))
+     (list (cons "Inputs" input-details)))
+   (when-let* ((outputs (and (hash-table-p cache)
+                             (> (hash-table-count cache) 0)
+                             (nixos--flake-output-details cache ref))))
+     (list (cons "Outputs" outputs)))))
 
-;;; Point keeping
-
-;; A render erases the buffer, so `nixos--render' records the line of
-;; point before the render and restores it after the render.  The record
-;; names a section and not a buffer position: the section of the line,
-;; the distance from its start and the column.  `magit-section' finds
-;; the section again through its value, so a render that changes the
-;; text above point still lands on the same line.  A line that a reader
-;; must keep needs a section of its own.
-
-(defun nixos--point-record (&optional position)
-  "Return a record of the line at POSITION, or nil.
-POSITION defaults to point.  The record holds the section at
-POSITION, the number of lines from the start of that section and the
-column.  Return nil when the line sits in no section, because then
-the buffer holds no place to keep."
-  (let ((position (or position (point))))
-    (when-let* ((section (magit-section-at position)))
-      (list :section section
-            :line (- (line-number-at-pos position)
-                     (line-number-at-pos (oref section start)))
-            :column (- position
-                       (save-excursion
-                         (goto-char position)
-                         (line-beginning-position)))))))
-
-(defun nixos--restore-record (record)
-  "Move point to the line that RECORD names.
-A nil RECORD, or a record of a section that the render dropped,
-leaves point at the start of the buffer."
-  (goto-char (or (when-let* ((section (plist-get record :section)))
-                   (save-excursion
-                     (when (magit-section-goto-successor
-                            section
-                            (plist-get record :line)
-                            (plist-get record :column))
-                       (point))))
-                 (point-min))))
+(defun nixos--browse-imenu-index ()
+  "Return an imenu index of the top-level fields and sections."
+  (let (index)
+    (magit-map-sections
+     (lambda (section)
+       (let ((value (oref section value)))
+         (when (and (consp value) (= (length value) 1))
+           (push (cons (substring-no-properties (format "%s" (car value)))
+                       (oref section start))
+                 index)))))
+    (sort index (lambda (a b) (< (cdr a) (cdr b))))))
 
 
 ;;; Render skip
@@ -1206,31 +1105,17 @@ refresh itself only fetches the data again."
                            nixos--browse-name))))
     (t (user-error "Unknown browse type %s" nixos--browse-type))))
 
-(defun nixos--field (label value &optional face width)
-  "Insert a field section LABEL with VALUE on one line.
-VALUE may be nil (an empty value) or a string, and optional FACE
-applies to it.  LABEL is padded to WIDTH columns, which defaults to
-`nixos--field-label-width'.  The section carries the trimmed label
-as its value, so a render keeps point on the field and
-`nixos--browse-imenu-index' lists it."
-  (magit-insert-section (nixos-field (nixos--field-key label))
-    (insert (nixos--propertize (nixos--field-label label width)
-                               'nixos-field-label))
-    (when (and value (not (string-empty-p value)))
-      (insert (if face (nixos--propertize value face) value)))
-    (insert "\n")))
+(defun nixos--ensure-browse-mode ()
+  "Enter `nixos-browse-mode' unless the current buffer already uses it.
+Re-entering the mode would clear the section visibility state and drop
+the folds of a reader."
+  (unless (derived-mode-p 'nixos-browse-mode)
+    (nixos-browse-mode)))
 
-(defun nixos--link (label url)
-  "Insert a clickable field section LABEL for URL."
-  (magit-insert-section (nixos-field (nixos--field-key label))
-    (insert (nixos--propertize (nixos--field-label label) 'nixos-field-label))
-    (when url
-      ;; The label shortens, the action keeps the real URL.
-      (insert-text-button (nixos--display-url url)
-                          'action (lambda (_) (browse-url url))
-                          'follow-link t
-                          'help-echo (format "Browse %s" url)))
-    (insert "\n")))
+(defun nixos--install-detail-row (row)
+  "Install ROW as `list-detail-row' and render its detail map."
+  (setq-local list-detail-row row)
+  (list-detail-render))
 
 (defun nixos--display-option (name data)
   "Create a formatted detail buffer for NixOS option NAME with DATA."
@@ -1238,10 +1123,14 @@ as its value, so a render keeps point on the field and
         (key (list 'option name data)))
     (with-current-buffer buf
       (nixos--unless-rendered key
-        (nixos-browse-mode)
+        (nixos--ensure-browse-mode)
         (nixos--browse-setup 'option name)
-        (setq-local nixos--browse-data data)
-        (nixos--render 'option 'nixos-option-sections-hook)
+        (nixos--install-detail-row
+         (nixos-detail-row-create
+          :key (list 'option name)
+          :type 'option
+          :name name
+          :data data))
         ;; Point default-directory at the nixpkgs root so
         ;; embark-dwim / find-file-at-point can resolve relative
         ;; declaration paths like "nixos/modules/programs/htop.nix".
@@ -1270,14 +1159,23 @@ does not point `default-directory' at the store path, because the
 buffer is for a local project or a remote tarball and not an
 installed Nix package."
   (let ((buf (get-buffer-create (format "*nixos-package %s*" name)))
-        (key (list 'package name info source)))
+        (key (list 'package name info source))
+        (out-path (alist-get 'outPath info))
+        (position (alist-get 'position info)))
     (with-current-buffer buf
       (nixos--unless-rendered key
-        (nixos-browse-mode)
-        (nixos--browse-setup 'package name (alist-get 'outPath info) source
-                             (alist-get 'position info))
-        (setq-local nixos--browse-data info)
-        (nixos--render 'package 'nixos-package-sections-hook)))
+        (nixos--ensure-browse-mode)
+        (nixos--browse-setup 'package name out-path source position)
+        (when (and (null source) out-path (file-directory-p out-path))
+          (setq default-directory (file-name-as-directory out-path)))
+        (nixos--install-detail-row
+         (nixos-detail-row-create
+          :key (list 'package name)
+          :type 'package
+          :name name
+          :data info
+          :source source
+          :position position))))
     (pop-to-buffer buf nixos-display-buffer-action)))
 
 
@@ -1296,11 +1194,16 @@ are unavailable here."
         (key (list 'flake name data ref)))
     (with-current-buffer buf
       (nixos--unless-rendered key
-        (nixos-browse-mode)
+        (nixos--ensure-browse-mode)
         (nixos--browse-setup 'flake name)
         (setq-local nixos--browse-flake-ref ref)
-        (setq-local nixos--browse-data data)
-        (nixos--render 'flake 'nixos-flake-sections-hook)))
+        (nixos--install-detail-row
+         (nixos-detail-row-create
+          :key (list 'flake name)
+          :type 'flake
+          :name name
+          :data data
+          :ref ref))))
     (pop-to-buffer buf nixos-display-buffer-action)))
 
 (defun nixos--flake-leaf-p (node)
@@ -1477,134 +1380,14 @@ describes no file on the disk yet.  Return nil entirely when the
   "RET" #'nixos-flake-visit-output)
 
 (defun nixos-flake-visit-output ()
-  "Display details for the flake output at point.
-Intended for `nixos--display-flake-overview' buffers, where each
-output line is an `insert-text-button' that carries its node path as
-`button-data'.  Opens that node's detail buffer."
+  "Open the typed value at point in a flake overview.
+An output line carries a `list-link' value, and metadata fields and
+input sources carry `url' and `list-path' values."
   (interactive)
-  (let ((btn (button-at (point))))
-    (if btn
-        (let ((name (button-get btn 'button-data)))
-          (nixos--display-flake name (gethash name nixos--flake-cache)
-                                nixos--flake-ref))
-      (user-error "No flake output on this line"))))
-
-(defun nixos--flake-input-source (node)
-  "Return a display string for an input NODE: source (and date), or nil.
-The source is formatted from the node's \"locked\"/\"original\"
-attrsets.  For github inputs this is \"github:OWNER/REPO/REV\"; for
-local path/file inputs the URL is abbreviated.  When a lastModified
-timestamp is present, the date is appended in parens, matching the
-official `nix flake metadata' input tree."
-  (when (hash-table-p node)
-    (let* ((locked (gethash "locked" node))
-           (orig (gethash "original" node))
-           (type (or (and (hash-table-p locked) (gethash "type" locked))
-                     (and (hash-table-p orig) (gethash "type" orig))))
-           (owner (and (hash-table-p locked) (gethash "owner" locked)))
-           (repo (and (hash-table-p locked) (gethash "repo" locked)))
-           (rev (and (hash-table-p locked) (gethash "rev" locked)))
-           (url (or (and (hash-table-p locked) (gethash "url" locked))
-                    (and (hash-table-p orig) (gethash "url" orig))))
-           (last (and (hash-table-p locked) (gethash "lastModified" locked)))
-           (src (cond
-                 ((and (equal type "github") owner repo rev)
-                  (format "github:%s/%s/%s" owner repo rev))
-                 ((stringp url)
-                  ;; Local file/path inputs: strip a file:// prefix and
-                  ;; hand the filesystem path to `nixos--display-path'.
-                  (if (string-prefix-p "file://" url)
-                      (url-unhex-string (substring url 7))
-                    url))
-                 (t nil))))
-      (when src
-        (let ((src (nixos--display-path src)))
-          (if (and last (not (eq last :null)))
-              (concat src " ("
-                      (nixos--propertize
-                       (format-time-string "%Y-%m-%d %H:%M:%S"
-                                           (seconds-to-time last))
-                       'nixos-date)
-                      ")")
-            src))))))
-
-(defun nixos--flake-input-tree (nodes root)
-  "Return the input tree of NODES rooted at ROOT.
-NODES is the \"locks.nodes\" hash table and ROOT the node id of the
-flake itself.  Each node is (NAME SOURCE CHILDREN...), where SOURCE
-is the original URL of the input or nil, and each child has the same
-shape.  An input that follows another input renders as (NAME follows
-PATH), where PATH names every component of the lock entry that the
-input follows.  The tree carries no display text, so the caller owns
-the indentation and the faces."
-  (cl-labels ((inputs-of (node)
-                (and (hash-table-p node) (gethash "inputs" node)))
-              (names-of (inputs)
-                (and inputs
-                     (sort (let (names)
-                             (maphash (lambda (name _) (push name names))
-                                      inputs)
-                             names)
-                           #'string<)))
-              (walk (node-id visited)
-                (let* ((inputs (inputs-of (gethash node-id nodes)))
-                       (names (names-of inputs)))
-                  (mapcar
-                   (lambda (name)
-                     (let ((value (gethash name inputs)))
-                       (if (vectorp value)
-                           (list name 'follows
-                                 (mapconcat #'identity value "/"))
-                         (let ((child (gethash value nodes)))
-                           (append (list name (nixos--flake-input-source child))
-                                   (unless (or (null value)
-                                               (member value visited))
-                                     (walk value (cons value visited))))))))
-                   names))))
-    (walk root (list root))))
-
-(defun nixos--flake-inputs (meta)
-  "Return the input tree of the flake metadata META, or nil."
-  (and (hash-table-p meta)
-       (let ((locks (gethash "locks" meta)))
-         (and (hash-table-p locks)
-              (nixos--flake-input-tree (gethash "nodes" locks)
-                                       (gethash "root" locks))))))
-
-(defun nixos--flake-metadata-fields (meta)
-  "Return an alist of ((LABEL . VALUE) ...) from flake metadata META.
-META is the hash table from `nix flake metadata --json', or nil.
-Only human-meaningful scalar fields are extracted: description, path,
-url, revision and last-modified.  Sparse values are omitted.  The
-input tree comes from `nixos--flake-inputs', because it folds."
-  (and (hash-table-p meta)
-       (let ((desc (gethash "description" meta))
-             (path (gethash "path" meta))
-             (url (gethash "url" meta))
-             (rev (gethash "revision" meta))
-             (last (gethash "lastModified" meta)))
-         (delq nil
-               (list
-                (when (and desc (not (string-empty-p desc)))
-                  (cons "Description:"
-                        (nixos--propertize desc 'nixos-description)))
-                (when (and path (not (string-empty-p path)))
-                  ;; A flake source path always names a directory, so it
-                  ;; takes the Dired face even when it is not on disk.
-                  (cons "Path:" (nixos--propertize
-                                 (nixos--display-path path)
-                                 'dired-directory)))
-                (when (and url (not (string-empty-p url)))
-                  (cons "URL:" (nixos--display-url url)))
-                (when (and rev (not (string-empty-p rev)))
-                  (cons "Revision:"
-                        (nixos--propertize rev 'nixos-revision)))
-                (when (and last (not (eq last :null)))
-                  (cons "Last modified:"
-                        (nixos--propertize
-                         (format-time-string "%Y-%m-%d %H:%M"
-                                             (seconds-to-time last))
-                         'nixos-date))))))))
+  (let ((value (list-value-at-point)))
+    (unless value
+      (user-error "No typed value at point"))
+    (list-value-visit value)))
 
 (defun nixos--abbreviate-path (path)
   "Abbreviate a filesystem PATH for display, or return it unchanged.
@@ -1614,109 +1397,6 @@ through `abbreviate-file-name'; URLs and flake references such as
   (if (and (stringp path) (string-match-p "\\`[/~]" path))
       (abbreviate-file-name path)
     path))
-
-(defconst nixos--flake-forge-hosts
-  '(("github" . "https://github.com")
-    ("gitlab" . "https://gitlab.com")
-    ("sourcehut" . "https://git.sr.ht"))
-  "Forge prefixes of a flake reference, as (NAME . HOST) conses.")
-
-(defun nixos--forge-ref-url (ref)
-  "Return the web URL of flake reference REF, or nil.
-REF names an input, as `github:OWNER/REPO', with an optional pinned
-REV as a third path segment.  GitHub, GitLab and sourcehut expand,
-and a pin points at the commit page of its forge.  A REF with another
-prefix, a query, or a wrong shape returns nil, so the caller keeps the
-literal reference."
-  (when (and (stringp ref) (not (string-search "?" ref)))
-    (let* ((colon (string-search ":" ref))
-           (forge (and colon (substring ref 0 colon)))
-           (host (cdr (assoc forge nixos--flake-forge-hosts)))
-           (parts (and colon (split-string (substring ref (1+ colon)) "/"))))
-      (when (and host
-                 (memq (length parts) '(2 3))
-                 (not (cl-some #'string-empty-p parts)))
-        (let ((owner (nth 0 parts))
-              (repo (nth 1 parts))
-              (rev (nth 2 parts))
-              (tree (if (equal forge "gitlab") "-/tree/" "tree/")))
-          (if rev
-              (format "%s/%s/%s/%s%s" host owner repo tree rev)
-            (format "%s/%s/%s" host owner repo)))))))
-
-(defun nixos--display-url (url)
-  "Return URL shortened for display, or URL unchanged.
-A forge flake reference becomes its web URL first.  When buffer-url is
-loaded, `buffer-url-pretty-print' then applies
-`buffer-url-shorten-alist', so a reader sees the short label of a host.
-
-The result is display text alone, and the `nixos-url' text property
-names the real URL.  A button action, a command and every
-`nixos--browse-' local keep the real URL too, so a shortened value
-never reaches `browse-url'."
-  (let ((real (or (nixos--forge-ref-url url) url)))
-    (cond
-     ((not (stringp real)) real)
-     ((fboundp 'buffer-url-pretty-print)
-      (propertize (buffer-url-pretty-print real) 'nixos-url real))
-     (t real))))
-
-(defun nixos--display-path (path)
-  "Return PATH shortened for display, or PATH unchanged.
-A URL and a forge flake reference go through `nixos--display-url'.  A
-local absolute path goes through `abbreviate-file-name' first, so a
-shorthand rule matches the text that the reader sees.  When tired is
-loaded, `tired-shorten-path' then applies `tired-shorthand-rules', so
-a rule that a reader sets for a link target reaches a store path too.
-
-The result is display text alone, and the `nixos-path' text property
-names the real path.  A command, a bookmark and every `nixos--browse-'
-local keep the real path too, so a shortened value never reaches the
-file system."
-  (cond
-   ((and (stringp path) (string-match-p "\\`https?://" path))
-    (nixos--display-url path))
-   ((nixos--forge-ref-url path) (nixos--display-url path))
-   ((not (stringp path)) path)
-   (t
-    (let ((abbreviated (nixos--abbreviate-path path)))
-      (propertize (if (fboundp 'tired-shorten-path)
-                      (tired-shorten-path abbreviated)
-                    abbreviated)
-                  'nixos-path path)))))
-
-(defun nixos--position-file (position)
-  "Return the file that POSITION names, or POSITION itself.
-POSITION is a `FILE:LINE[:COLUMN]' string from `meta.position'."
-  (if (and (stringp position)
-           (string-match "\\`\\(.+?\\):[0-9]+\\(?::[0-9]+\\)?\\'" position))
-      (match-string 1 position)
-    position))
-
-(defun nixos--display-position (position)
-  "Return POSITION shortened for display, with its file as the path.
-The text covers the whole value, and its `nixos-path' property names
-the file alone, so a file action reaches the file and skips the line
-number."
-  (when-let* ((display (nixos--display-path position)))
-    (add-text-properties 0 (length display)
-                         (list 'nixos-path (nixos--position-file position))
-                         display)
-    display))
-
-(defun nixos--url-at-point ()
-  "Return the real URL of the display text at point, or nil.
-The `nixos-url' text property holds the URL that a shortened label
-stands for.  `thing-at-point-provider-alist' calls this function in a
-browse buffer."
-  (get-text-property (point) 'nixos-url))
-
-(defun nixos--path-at-point ()
-  "Return the real path of the display text at point, or nil.
-The `nixos-path' text property holds the path that a shortened label
-stands for.  `thing-at-point-provider-alist' calls this function in a
-browse buffer."
-  (get-text-property (point) 'nixos-path))
 
 (defun nixos--flake-overview-refresh (&rest _ignored)
   "Refresh the flake overview buffer.
@@ -1743,21 +1423,29 @@ detail buffer via `nixos--display-flake'."
          (key (list 'flake-overview ref cache meta)))
     (with-current-buffer buf
       (nixos--unless-rendered key
-        (nixos-browse-mode)
+        (nixos--ensure-browse-mode)
         (use-local-map nixos-flake-overview-mode-map)
         ;; The overview buffer is not bookmarkable (node-only bookmarks),
         ;; and regenerating it re-runs `nix flake show' on the ref.
         (setq-local bookmark-make-record-function nil)
         (setq-local revert-buffer-function #'nixos--flake-overview-refresh)
         (nixos--browse-setup 'flake ref)
+        (setq-local nixos--flake-input-indent
+                    (default-value 'list-detail-indent))
+        (setq-local list-detail-indent 0)
         (setq-local nixos--browse-flake-ref ref)
         (setq-local nixos--browse-name ref)
-        (setq-local nixos--browse-data
-                    (list :ref ref
+        (let ((data (list :ref ref
                           :cache cache
                           :meta meta
-                          :inputs (nixos--flake-inputs meta)))
-        (nixos--render 'flake 'nixos-flake-overview-sections-hook)))
+                          :inputs (nixos--flake-inputs meta))))
+          (nixos--install-detail-row
+           (nixos-detail-row-create
+            :key (list 'flake-overview ref)
+            :type 'flake-overview
+            :name ref
+            :data data
+            :ref ref)))))
     (pop-to-buffer buf nixos-display-buffer-action)))
 
 ;;;###autoload
@@ -2556,7 +2244,7 @@ stays.  A table mode adds this function to
                                              extract-fields
                                              visit-fn url-fmt cache-fn
                                              key-fn group-fn)
-  "Define a list-mode browse table for TYPE (a symbol, e.g. option).
+  "Define a `list-mode' browse table for TYPE (a symbol, e.g. option).
 TYPE names the mode, its keymap, its command and its helper
 functions.  MODE-LABEL is the mode line indicator.  BUFFER-NAME is
 the name of the table buffer.  COLUMNS is the value of
@@ -2852,28 +2540,30 @@ Embark finds the extent of a `shr-url'."
            (min (1+ (point)) (point-max)) property nil (point-min))
           (next-single-property-change (point) property nil (point-max)))))
 
+(defun nixos--embark-target-value (thing kind)
+  "Return an Embark target of THING with KIND from the value at point.
+THING is a key of `list-value-things', such as `url' or `filename',
+and KIND is the Embark target type, such as `url' or `file'."
+  (when-let* ((value (list-value-at-point))
+              (target (cdr (assq thing (list-value-things value))))
+              (bounds (nixos--property-bounds 'list-value)))
+    (cons kind (cons target bounds))))
+
 (defun nixos--embark-target-url-at-point ()
-  "Target the real URL of the display text at point.
+  "Target the real URL of the typed value at point.
 `embark-target-url-at-point' reads the URL through `thing-at-point'
-and its bounds through `thing-at-point-bounds-of-url-at-point'.  The
-value then comes from the `nixos-url' property while the bounds cover
-whatever the URL regexp matches in the shortened label, so a short
-label gives a span that starts inside the label or holds no text at
-all.  This finder reads the property for both, and returns nil
-outside a browse buffer."
-  (when-let* ((url (get-text-property (point) 'nixos-url))
-              (bounds (nixos--property-bounds 'nixos-url)))
-    (cons 'url (cons url bounds))))
+and its bounds through `list-value--bounds-at-point`.  This finder
+uses the value at point for both, and returns nil outside a typed
+URL value."
+  (nixos--embark-target-value 'url 'url))
 
 (defun nixos--embark-target-file-at-point ()
-  "Target the real path of the display text at point.
+  "Target the real path of the typed value at point.
 `embark-target-file-at-point' asks `ffap-file-at-point' about the
-buffer text, so a shortened path answers nothing.  This finder reads
-the `nixos-path' text property instead, and returns nil outside a
-browse buffer."
-  (when-let* ((path (get-text-property (point) 'nixos-path))
-              (bounds (nixos--property-bounds 'nixos-path)))
-    (cons 'file (cons path bounds))))
+buffer text, so a shortened path answers nothing.  This finder uses
+the value at point for both, and returns nil outside a typed path
+value."
+  (nixos--embark-target-value 'filename 'file))
 
 (with-eval-after-load 'embark
   ;; `defvar-keymap :parent' is evaluated once, at definition time,
@@ -2889,9 +2579,9 @@ browse buffer."
   (add-to-list 'embark-keymap-alist
                '(nixos-package . nixos-embark-package-map))
   ;; A shortened path defeats `ffap-file-at-point' and a shortened URL
-  ;; label defeats the URL regexp, so finders of our own read the text
-  ;; property.  They return nil elsewhere, and they run before the
-  ;; builtin finders because `add-hook' prepends by default.
+  ;; label defeats the URL regexp, so finders of our own read the
+  ;; `list-value' property.  They return nil elsewhere, and they run
+  ;; before the builtin finders because `add-hook' prepends by default.
   (add-hook 'embark-target-finders #'nixos--embark-target-file-at-point)
   (add-hook 'embark-target-finders #'nixos--embark-target-url-at-point))
 

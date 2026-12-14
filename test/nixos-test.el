@@ -99,8 +99,12 @@ bound from PACKAGES."
   `(with-temp-buffer
      (nixos-browse-mode)
      (nixos--browse-setup 'option "services.foo.enable")
-     (setq-local nixos--browse-data ,data)
-     (nixos--render 'option 'nixos-option-sections-hook)
+     (nixos--install-detail-row
+      (nixos-detail-row-create
+       :key "services.foo.enable"
+       :type 'option
+       :name "services.foo.enable"
+       :data ,data))
      ,@body))
 
 ;;; Unit tests
@@ -276,20 +280,18 @@ bound from PACKAGES."
     (should-not (nixos--call-flake-show "."))
     (should-not (nixos-flake-package-paths "." "x86_64-linux"))))
 
-(defun nixos-test--section (type &optional value)
-  "Return the section of TYPE with VALUE, or nil.
-A nil VALUE matches any value."
+(defun nixos-test--section (value)
+  "Return the detail section whose value path is VALUE, or nil."
   (let (found)
     (magit-map-sections
      (lambda (section)
-       (when (and (eq (oref section type) type)
-                  (or (null value) (equal (oref section value) value)))
+       (when (equal (oref section value) value)
          (setq found section))))
     found))
 
 (defun nixos-test--root-values ()
-  "Return the value of every child of the root section, in order."
-  (mapcar (lambda (section) (oref section value))
+  "Return the top-level detail map keys in order."
+  (mapcar (lambda (section) (car (oref section value)))
           (oref magit-root-section children)))
 
 (ert-deftest nixos-browse-group-heading-uses-the-magit-heading-face ()
@@ -341,7 +343,7 @@ child count."
           (should-not (search-forward "(2)" nil t)))))))
 
 (ert-deftest nixos-browse-option-sections ()
-  "`nixos--display-option' nests the title, the fields and the group."
+  "`nixos--display-option' renders the option detail map."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("services.foo.enable"
@@ -354,27 +356,30 @@ child count."
         (nixos--display-option
          "services.foo.enable"
          (gethash "services.foo.enable" nixos--options-cache))
-        (should (eq (oref (nixos-test--section 'nixos-detail) type)
-                    'nixos-detail))
         (should (equal (nixos-test--root-values)
-                       '("services.foo.enable" "Type" "Default" "Description"
+                       '("Name" "Type" "Default" "Description"
                          "Example" "Declared by")))
-        (should (equal (oref (nixos-test--section 'nixos-group "Declared by")
-                             type)
-                       'nixos-group))
+        (should (oref (nixos-test--section '("Declared by")) content))
+        (should (equal (mapcar (lambda (section) (oref section value))
+                               (oref (nixos-test--section '("Declared by"))
+                                     children))
+                       '(("Declared by" "nixos/modules/foo.nix")
+                         ("Declared by" "nixos/modules/bar.nix"))))
         (should (member "Description"
                         (mapcar #'car (nixos--browse-imenu-index))))
         (kill-buffer)))))
 
 (ert-deftest nixos-browse-fold-keeps-on-refresh ()
-  "A refresh keeps the sections that a reader folded."
+  "A refresh with changed data keeps the sections that a reader folded."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("services.foo.enable"
          :description "Enable foo"
          :declarations ["nixos/modules/foo.nix"]))
-    (let ((nixos--nixpkgs-root nil)
-          (data (gethash "services.foo.enable" nixos--options-cache)))
+    (let* ((nixos--nixpkgs-root nil)
+           (data (gethash "services.foo.enable" nixos--options-cache))
+           (changed (copy-hash-table data)))
+      (puthash "description" "Enable foo, changed" changed)
       (cl-letf (((symbol-function 'pop-to-buffer)
                  (lambda (buf &optional _action) (set-buffer buf))))
         (nixos--display-option "services.foo.enable" data)
@@ -383,7 +388,7 @@ child count."
         (magit-section-toggle (magit-current-section))
         (should (oref (magit-current-section) hidden))
         (cl-letf (((symbol-function 'nixos-option)
-                   (lambda (name) (nixos--display-option name data))))
+                   (lambda (name) (nixos--display-option name changed))))
           (nixos-browse-refresh))
         (goto-char (point-min))
         (search-forward "Declared by")
@@ -414,9 +419,7 @@ child count."
           (should (equal (nixos-test--root-values)
                          '("Name" "Store path" "Version" "Maintainers"
                            "Build Inputs" "Native Build Inputs")))
-          (should (equal (oref (nixos-test--section 'nixos-group "Build Inputs")
-                               type)
-                         'nixos-group)))
+          (should (oref (nixos-test--section '("Build Inputs")) content)))
         (kill-buffer browse-buf)))))
 
 (ert-deftest nixos-display-option-skips-an-equal-render ()
@@ -488,93 +491,29 @@ new object proves that the buffer was erased and built again."
           (should (search-forward "b.two" nil t))
           (kill-buffer))))))
 
-(defun nixos-test--render-groups (lines &optional prefix)
-  "Render a test tree with one group holding LINES and one empty group.
-A non-nil PREFIX adds a line above the first group."
-  (let ((inhibit-read-only t))
-    (erase-buffer)
-    (magit-insert-section (nixos-detail 'test)
-      (when prefix
-        (insert prefix "\n"))
-      (magit-insert-section (nixos-group "Alpha")
-        (magit-insert-heading "Alpha")
-        (dolist (line lines)
-          (insert line "\n")))
-      (magit-insert-section (nixos-group "Beta")
-        (magit-insert-heading "Beta")
-        (insert "three\n")))))
-
-(ert-deftest nixos-point-record-names-a-section ()
-  "`nixos--point-record' names the section, its line and the column."
-  (with-temp-buffer
-    (nixos-browse-mode)
-    (nixos-test--render-groups '("one" "two"))
-    (goto-char (point-min))
-    (search-forward "two")
-    (goto-char (match-beginning 0))
-    (let* ((record (nixos--point-record))
-           (section (plist-get record :section)))
-      (should (eq (oref section type) 'nixos-group))
-      (should (equal (oref section value) "Alpha"))
-      (should (= (plist-get record :line) 2))
-      (should (= (plist-get record :column) 0)))))
-
-(ert-deftest nixos-point-record-restores-the-line-of-a-section ()
-  "A record lands on the line that its section now holds."
-  (with-temp-buffer
-    (nixos-browse-mode)
-    (nixos-test--render-groups '("one" "two"))
-    (goto-char (point-min))
-    (search-forward "two")
-    (goto-char (match-beginning 0))
-    (let ((record (nixos--point-record)))
-      ;; A line added above the section moves the section, and point
-      ;; follows the section.
-      (nixos-test--render-groups '("one" "two") "a line above")
-      (nixos--restore-record record)
-      (should (looking-at-p "two"))
-      ;; A line added inside the section moves the reader to the line
-      ;; that now sits on its offset.
-      (nixos-test--render-groups '("zero" "one" "two"))
-      (nixos--restore-record record)
-      (should (looking-at-p "one")))
-    ;; A section that the render dropped leaves point at the start.
-    (goto-char (point-min))
-    (search-forward "two")
-    (goto-char (match-beginning 0))
-    (let ((record (nixos--point-record)))
-      (let ((inhibit-read-only t))
-        (erase-buffer)
-        (magit-insert-section (nixos-detail 'test)
-          (magit-insert-section (nixos-group "Gamma")
-            (magit-insert-heading "Gamma")
-            (insert "four\n"))))
-      (nixos--restore-record record)
-      (should (= (point) (point-min))))))
-
 (ert-deftest nixos-browse-refresh-keeps-point-on-a-field ()
   "A refresh keeps point on its field when the data above it changed."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("services.foo.enable"
-         :description "one\ntwo\nthree"
+         :description "one two three"
          :declarations ["nixos/modules/foo.nix"]))
     (let* ((nixos--nixpkgs-root nil)
            (data (gethash "services.foo.enable" nixos--options-cache))
            (changed (copy-hash-table data)))
-      (puthash "description" "one\ntwo, which runs much longer now\nthree"
+      (puthash "description" "one two, which runs much longer now three"
                changed)
       (cl-letf (((symbol-function 'pop-to-buffer)
                  (lambda (buf &optional _action) (set-buffer buf))))
         (nixos--display-option "services.foo.enable" data)
         (goto-char (point-min))
         (search-forward "Example:")
-        (let ((column (current-column)))
+        (let ((line (line-number-at-pos)))
           (cl-letf (((symbol-function 'nixos-option)
                      (lambda (name) (nixos--display-option name changed))))
             (nixos-browse-refresh))
-          (should (equal (oref (magit-current-section) value) "Example"))
-          (should (= (current-column) column)))
+          (should (equal (oref (magit-current-section) value) '("Example")))
+          (should (= (line-number-at-pos) line)))
         (kill-buffer)))))
 
 (ert-deftest nixos-browse-links-urls-in-a-text ()
@@ -1917,24 +1856,23 @@ into the matching export while point sits in a table."
                       'nixos-license)))
         (kill-buffer browse-buf)))))
 
-(ert-deftest nixos-display-path-shortens-through-tired ()
-  "`nixos--display-path' abbreviates first, then shortens through tired.
-A nil `tired-shorten-path' leaves the abbreviated path alone, and a
-flake reference expands to its web URL."
-  (let (seen)
-    (cl-letf (((symbol-function 'tired-shorten-path)
-               (lambda (path) (setq seen path) "short")))
-      (should (equal (nixos--display-path "/nix/store/abc-source") "short"))
-      (should (equal seen "/nix/store/abc-source"))
-      (should (equal (nixos--display-path (expand-file-name "~/x")) "short"))
-      (should (equal seen "~/x"))))
-  (cl-letf (((symbol-function 'tired-shorten-path) nil))
-    (should-not (fboundp 'tired-shorten-path))
-    (should (equal (nixos--display-path "/nix/store/abc-source")
-                   "/nix/store/abc-source"))
-    (should (equal (nixos--display-path "github:owner/repo")
-                   "https://github.com/owner/repo"))
-    (should-not (nixos--display-path nil))))
+(ert-deftest nixos-reference-value-types-a-reference ()
+  "A URL or forge reference becomes a url record, a path a list-path."
+  (dolist (url '("https://example.com/x"
+                 "git+https://example.com/x"
+                 "git+file:///tmp/x?ref=abc"
+                 "file:///tmp/x"
+                 "path:/tmp/x"
+                 "github:owner/repo"
+                 "github:owner/repo?dir=sub"))
+    (should (eq (type-of (nixos--url-value url)) 'url))
+    (should (eq (type-of (nixos--reference-value url)) 'url)))
+  (should (equal (nixos--url-value "plain") "plain"))
+  (let ((path (nixos--reference-value "/nix/store/abc-source")))
+    (should (list-path-p path))
+    (should (equal (list-path-path path) "/nix/store/abc-source")))
+  (should (equal (nixos--reference-value "plain") "plain"))
+  (should-not (nixos--reference-value nil)))
 
 (ert-deftest nixos-forge-ref-url-expands-a-known-forge ()
   "A known forge prefix becomes its web URL, and a pin keeps the commit."
@@ -1954,65 +1892,47 @@ flake reference expands to its web URL."
   (should-not (nixos--forge-ref-url "/nix/store/abc-source"))
   (should-not (nixos--forge-ref-url nil)))
 
-(ert-deftest nixos-display-url-applies-the-pretty-printer ()
-  "`nixos--display-url' prefers the pretty printer, and falls back raw."
+(ert-deftest nixos-reference-value-shortens-under-the-real-value ()
+  "A reference value shortens in text and keeps the real value."
   (cl-letf (((symbol-function 'buffer-url-pretty-print)
-             (lambda (url) (string-remove-prefix "https://" url))))
-    (should (equal (nixos--display-url "https://example.com/x") "example.com/x"))
-    (should (equal (nixos--display-url "github:owner/repo")
-                   "github.com/owner/repo")))
-  (cl-letf (((symbol-function 'buffer-url-pretty-print) nil))
-    (should-not (fboundp 'buffer-url-pretty-print))
-    (should (equal (nixos--display-url "https://example.com/x")
-                   "https://example.com/x"))
-    (should-not (nixos--display-url nil))))
+             (lambda (url) (string-remove-prefix "https://" url)))
+            ((symbol-function 'tired-shorten-path)
+             #'file-name-nondirectory))
+    (let* ((url (nixos--reference-value "https://example.com/x"))
+           (url-text (list-value-text url)))
+      (should (equal url-text "example.com/x"))
+      (should (eq url (get-text-property 0 'list-value url-text))))
+    (let* ((path (nixos--reference-value "/nix/store/abc-htop"))
+           (path-text (list-value-text path)))
+      (should (equal path-text "abc-htop"))
+      (should (list-path-p (get-text-property 0 'list-value path-text))))))
 
-(ert-deftest nixos-display-url-keeps-the-real-url-in-a-property ()
-  "A shortened URL carries the real URL in a text property."
-  (cl-letf (((symbol-function 'buffer-url-pretty-print)
-             (lambda (url) (string-remove-prefix "https://" url))))
-    (let ((text (nixos--display-url "https://example.com/x")))
-      (should (equal text "example.com/x"))
-      (should (equal (get-text-property 0 'nixos-url text)
-                     "https://example.com/x"))))
-  (should-not (fboundp 'buffer-url-pretty-print))
-  (let ((text (nixos--display-url "github:owner/repo")))
-    (should (equal text "https://github.com/owner/repo"))
-    (should-not (get-text-property 0 'nixos-url text))))
+(ert-deftest nixos-position-value-splits-line-and-column ()
+  "A source position becomes a list-path with its line and column."
+  (let ((position (nixos--position-value
+                   "/nix/store/abc-source/pkg/default.nix:12:3")))
+    (should (list-path-p position))
+    (should (equal (list-path-path position)
+                   "/nix/store/abc-source/pkg/default.nix"))
+    (should (= (list-path-line position) 12))
+    (should (= (list-path-column position) 3)))
+  (should (equal (nixos--position-file
+                  "/nix/store/abc-source/pkg/default.nix:12:3")
+                 "/nix/store/abc-source/pkg/default.nix"))
+  (should-not (nixos--position-value nil)))
 
-(ert-deftest nixos-display-path-keeps-the-real-path-in-a-property ()
-  "A shortened path carries the real path in a text property."
-  (cl-letf (((symbol-function 'tired-shorten-path) #'file-name-nondirectory))
-    (let ((text (nixos--display-path "/nix/store/abc-htop")))
-      (should (equal text "abc-htop"))
-      (should (equal (get-text-property 0 'nixos-path text)
-                     "/nix/store/abc-htop")))))
-
-(ert-deftest nixos-display-position-names-the-file-alone ()
-  "A position line covers the whole value, and its path names the file."
-  (let ((text (nixos--display-position
-               "/nix/store/abc-source/pkg/default.nix:12:3")))
-    (should (equal text "/nix/store/abc-source/pkg/default.nix:12:3"))
-    (should (equal (get-text-property 0 'nixos-path text)
-                   "/nix/store/abc-source/pkg/default.nix"))))
-
-(ert-deftest nixos-package-position-takes-one-line ()
-  "The Position field prints the position alone, without a label."
-  (with-temp-buffer
-    (nixos-browse-mode)
-    (nixos--browse-setup 'package "htop" nil nil "/src/pkg/package.nix:88")
-    (setq-local nixos--browse-data
-                (list (cons 'meta (make-hash-table :test 'equal))
-                      (cons 'position "/src/pkg/package.nix:88")))
-    (let ((inhibit-read-only t))
-      (nixos-insert-package-fields))
-    (should-not (string-match-p "Position:" (buffer-string)))
-    (goto-char (point-min))
-    (search-forward "package.nix:88")
-    (let ((section (magit-current-section)))
-      (should (eq (oref section type) 'nixos-field))
-      (should (equal (oref section value) "Position"))
-      (should (= (line-beginning-position) (oref section start))))))
+(ert-deftest nixos-package-position-is-a-typed-path ()
+  "The Position field is a list-path with its line and column."
+  (let* ((meta (make-hash-table :test 'equal))
+         (details (nixos--package-details
+                   "htop"
+                   (list (cons 'meta meta)
+                         (cons 'position "/src/pkg/package.nix:88"))
+                   "/src/pkg/package.nix:88"))
+         (position (cdr (assoc "Position" details))))
+    (should (list-path-p position))
+    (should (equal (list-path-path position) "/src/pkg/package.nix"))
+    (should (= (list-path-line position) 88))))
 
 (ert-deftest nixos-browse-mode-provides-thing-at-point ()
   "`thing-at-point' reaches the real URL and the real path."
@@ -2020,8 +1940,11 @@ flake reference expands to its web URL."
              (lambda (url) (string-remove-prefix "https://" url)))
             ((symbol-function 'tired-shorten-path) #'file-name-nondirectory))
     (with-temp-buffer
-      (insert "Homepage: " (nixos--display-url "https://example.com/x")
-              "\nStore path: " (nixos--display-path "/nix/store/abc-htop")
+      (insert "Homepage: "
+              (list-value-text (nixos--reference-value "https://example.com/x"))
+              "\nStore path: "
+              (list-value-text
+               (nixos--reference-value "/nix/store/abc-htop"))
               "\n")
       (nixos-browse-mode)
       (goto-char (point-min))
@@ -2036,7 +1959,8 @@ flake reference expands to its web URL."
   "The finder targets the real path, and stays quiet on plain text."
   (cl-letf (((symbol-function 'tired-shorten-path) #'file-name-nondirectory))
     (with-temp-buffer
-      (insert (nixos--display-path "/nix/store/abc-htop"))
+      (insert (list-value-text
+               (nixos--reference-value "/nix/store/abc-htop")))
       (goto-char (point-min))
       (let ((target (nixos--embark-target-file-at-point)))
         (should (eq (car target) 'file))
@@ -2052,7 +1976,8 @@ flake reference expands to its web URL."
   (cl-letf (((symbol-function 'buffer-url-pretty-print)
              (lambda (_url) "gh:/nixos/nixpkgs")))
     (with-temp-buffer
-      (insert (nixos--display-url "https://github.com/nixos/nixpkgs"))
+      (insert (list-value-text
+               (nixos--reference-value "https://github.com/nixos/nixpkgs")))
       (let ((bounds (cons (point-min) (point-max))))
         (dotimes (offset (- (point-max) (point-min)))
           (goto-char (+ (point-min) offset))
@@ -2066,22 +1991,24 @@ flake reference expands to its web URL."
     (goto-char (point-min))
     (should-not (nixos--embark-target-url-at-point))))
 
-(ert-deftest nixos-link-shortens-the-label-keeps-the-url ()
-  "A link label shortens, and the button action keeps the real URL."
-  (let ((browsed nil))
-    (cl-letf (((symbol-function 'buffer-url-pretty-print)
-               (lambda (url) (string-remove-prefix "https://" url)))
-              ((symbol-function 'browse-url) (lambda (url) (setq browsed url))))
-      (with-temp-buffer
-        (nixos--link "Homepage:" "https://example.com/x")
-        (should (string-match-p "example.com/x" (buffer-string)))
-        (should-not (string-match-p "https://" (buffer-string)))
-        (goto-char (point-min))
-        (search-forward "example.com/x")
-        (let ((btn (next-button (point-min))))
-          (should btn)
-          (button-activate btn))
-        (should (equal browsed "https://example.com/x"))))))
+(ert-deftest nixos-detail-homepage-is-a-linked-url ()
+  "The Homepage field is a typed URL that browses under its label."
+  (let ((meta (make-hash-table :test 'equal))
+        (browsed nil))
+    (puthash "homepage" "https://example.com/x" meta)
+    (let* ((details (nixos--package-details
+                     "htop" (list (cons 'meta meta)) nil))
+           (home (cdr (assoc "Homepage" details))))
+      (should (eq (type-of home) 'url))
+      (cl-letf (((symbol-function 'buffer-url-pretty-print)
+                 (lambda (url) (string-remove-prefix "https://" url)))
+                ((symbol-function 'browse-url)
+                 (lambda (url) (setq browsed url))))
+        (let ((text (list-value-text home)))
+          (should (equal text "example.com/x"))
+          (should (eq home (get-text-property 0 'list-value text)))
+          (list-value-visit home)
+          (should (equal browsed "https://example.com/x")))))))
 
 (ert-deftest nixos-display-package-shortens-store-paths ()
   "A shortened store path shows in the body, and the real path stays.
@@ -2110,8 +2037,8 @@ Tired is optional, so a stub stands in for `tired-shorten-path'."
           (should (equal nixos--browse-out-path "/nix/store/abc-htop")))
         (kill-buffer browse-buf)))))
 
-(ert-deftest nixos-package-title-sits-flush-against-the-fields ()
-  "The package title takes no blank line between it and the fields."
+(ert-deftest nixos-package-name-sits-flush-against-the-fields ()
+  "The package name field takes no blank line before the next field."
   (let ((meta (make-hash-table :test 'equal))
         (browse-buf nil))
     (puthash "version" "3.0" meta)
@@ -2123,17 +2050,20 @@ Tired is optional, so a stub stands in for `tired-shorten-path'."
                    (set-buffer buf))))
         (nixos--display-package "htop" info)
         (with-current-buffer browse-buf
-          (should (string-match-p "htop\nStore path:" (buffer-string))))
+          (should (string-match-p "Name: +htop\nStore path: "
+                                  (buffer-string))))
         (kill-buffer browse-buf)))))
 
 (ert-deftest nixos-flake-metadata-shortens-the-source-path ()
-  "The `Path:' field shortens, and the metadata keeps the real path."
+  "The Path field shortens, and the metadata keeps the real path."
   (let ((meta (make-hash-table :test 'equal)))
     (puthash "path" "/nix/store/abc-source" meta)
     (cl-letf (((symbol-function 'tired-shorten-path)
                (lambda (path) (string-remove-prefix "/nix/store/abc-" path))))
-      (let ((fields (nixos--flake-metadata-fields meta)))
-        (should (equal (cdr (assoc "Path:" fields)) "source"))))
+      (let* ((details (nixos--flake-metadata-details meta))
+             (path (cdr (assoc "Path" details))))
+        (should (list-path-p path))
+        (should (equal (list-value-text path) "source"))))
     (should (equal (gethash "path" meta) "/nix/store/abc-source"))))
 
 (ert-deftest nixos-flake-input-source ()
@@ -2731,8 +2661,8 @@ claims a search."
             (should-not (nixos--project-flake-ref))))
       (delete-directory dir t))))
 
-(ert-deftest nixos-flake-metadata-fields ()
-  "`nixos--flake-metadata-fields' extracts human-meaningful fields."
+(ert-deftest nixos-flake-metadata-details ()
+  "`nixos--flake-metadata-details' extracts human-meaningful fields."
   (let* ((meta (make-hash-table :test 'equal))
          (locks (make-hash-table :test 'equal))
          (nodes (make-hash-table :test 'equal))
@@ -2765,19 +2695,20 @@ claims a search."
     (puthash "revision" "f00d" meta)
     (puthash "lastModified" 1788640836 meta)
     (puthash "locks" locks meta)
-    (let ((fields (nixos--flake-metadata-fields meta)))
-      (should (equal (cdr (assoc "Description:" fields)) "A demo flake"))
-      (should (equal (cdr (assoc "Path:" fields)) "/nix/store/abc-source"))
-      (should (equal (cdr (assoc "Revision:" fields)) "f00d"))
-      ;; A flake source path takes the Dired face, and the date takes
-      ;; the date face of this package.
-      (should (eq (get-text-property 0 'face (cdr (assoc "Path:" fields)))
-                  'dired-directory))
+    (let ((details (nixos--flake-metadata-details meta)))
+      (should (equal (cdr (assoc "Description" details)) "A demo flake"))
+      (let ((path (cdr (assoc "Path" details))))
+        (should (list-path-p path))
+        (should (equal (list-path-path path) "/nix/store/abc-source"))
+        (should (eq (get-text-property 0 'face (list-value-text path))
+                    'list-value-directory)))
+      (should (equal (cdr (assoc "Revision" details)) "f00d"))
+      ;; The date value carries the date face of this package.
       (should (eq (get-text-property
-                   0 'face (cdr (assoc "Last modified:" fields)))
+                   0 'face (cdr (assoc "Last modified" details)))
                   'nixos-date))
       ;; The input tree folds, so it carries no field of its own.
-      (should-not (assoc "Inputs:" fields)))))
+      (should-not (assoc "Inputs" details)))))
 
 (ert-deftest nixos-flake-inputs-tree ()
   "`nixos--flake-inputs' returns a tree of lock nodes.
@@ -2835,28 +2766,26 @@ that names a node carries that node's source."
     (should (equal (nixos--flake-input-tree nodes "root")
                    '(("systems" follows "outer/inner"))))))
 
-(ert-deftest nixos-flake-input-sources-align ()
-  "The sources of a flake input tree start in one column.
-The column counts the indent of a nested node, and a node that
-follows another input carries no source."
-  (let ((tree '(("common" "https://example.com/common")
-                ("flake-parts" "https://example.com/flake-parts"
-                 ("nixpkgs-lib" "https://example.com/lib"))
-                ("treefmt-nix" "https://example.com/treefmt"
-                 ("nixpkgs" follows "nixpkgs")))))
-    (with-temp-buffer
-      (nixos-browse-mode)
-      (setq-local nixos--browse-data (list :inputs tree))
-      (let ((inhibit-read-only t))
-        (nixos-insert-flake-inputs))
-      (let ((column (1+ (+ 2 (string-width "nixpkgs-lib:"))))
-            (columns nil))
-        (goto-char (point-min))
-        (while (search-forward "https://example.com" nil t)
-          (push (save-excursion (goto-char (match-beginning 0))
-                                (current-column))
-                columns))
-        (should (equal columns (make-list 4 column)))))))
+(ert-deftest nixos-flake-input-details-tree ()
+  "The input detail map keeps top-level keys flush and indents children."
+  (let* ((tree '(("common" "https://example.com/common")
+                 ("flake-parts" "https://example.com/flake-parts"
+                  ("nixpkgs-lib" "https://example.com/lib"))
+                 ("treefmt-nix" "https://example.com/treefmt"
+                  ("nixpkgs" follows "nixpkgs"))))
+         (details (nixos--flake-input-details tree))
+         (common (assoc "common: https://example.com/common" details))
+         (parts (assoc "flake-parts: https://example.com/flake-parts" details))
+         (treefmt (assoc "treefmt-nix: https://example.com/treefmt" details))
+         (follows (assoc "  nixpkgs follows input 'nixpkgs'" (cdr treefmt))))
+    (should (= (length details) 3))
+    (should common)
+    (should-not (cdr common))
+    (should parts)
+    (should (equal (mapcar #'car (cdr parts))
+                   '("  nixpkgs-lib: https://example.com/lib")))
+    (should follows)
+    (should-not (cdr follows))))
 
 (ert-deftest nixos-display-flake-overview ()
   "`nixos--display-flake-overview' lists outputs and flake metadata."
@@ -2896,19 +2825,19 @@ follows another input carries no source."
         (should (string-match-p "Flake:" (buffer-string)))
         (should (string-match-p "A demo flake" (buffer-string)))
         (let ((magit-section-show-child-count t))
-          (let ((inhibit-read-only t))
-            (nixos--render 'flake 'nixos-flake-overview-sections-hook)
-            (should (string-match-p "^Outputs (1)$" (buffer-string)))
-            (should-not (string-match-p "Outputs.*:" (buffer-string)))
-            (should (string-match-p "^Inputs (1)$" (buffer-string)))
-            ;; A group heading carries the major heading face, and a
-            ;; node heading the plain one, so a node is not bold.
-            (let ((group (nixos-test--section 'nixos-group "Inputs"))
-                  (node (nixos-test--section 'nixos-input "crane")))
-              (should (eq (get-text-property (oref group start) 'face)
-                          'magit-section-heading))
-              (should (eq (get-text-property (oref node start) 'face)
-                          'default)))))
+          (list-detail-render)
+          (should (string-match-p "^Outputs (1)$" (buffer-string)))
+          (should-not (string-match-p "Outputs.*:" (buffer-string)))
+          (should (string-match-p "^Inputs (1)$" (buffer-string)))
+          (let ((inputs (nixos-test--section '("Inputs")))
+                (outputs (nixos-test--section '("Outputs"))))
+            (should inputs)
+            (should (oref inputs content))
+            (should (eq (get-text-property (oref inputs start) 'face)
+                        'magit-section-heading))
+            (should outputs)))
+        (should (zerop list-detail-indent))
+        (should (= nixos--flake-input-indent 2))
       (kill-buffer displayed)))))
 
 (ert-deftest nixos-flake-overview-revert ()
@@ -2960,7 +2889,7 @@ plain `face' property.  Each face must also name `font-lock-face'."
                         (goto-char (point-min))
                         (should (search-forward needle nil t))
                         (get-char-property (1- (point)) 'font-lock-face)))
-            (should (eq (paint "Last modified:") 'nixos-field-label))
+            (should (eq (paint "Last modified:") 'list-detail-label))
             (should (eq (paint "A demo flake") 'nixos-description))
             (should (eq (paint "2026-") 'nixos-date))
             (should (eq (paint "Outputs") 'magit-section-heading))
@@ -2968,6 +2897,95 @@ plain `face' property.  Each face must also name `font-lock-face'."
             (should (eq (paint "A greeting program") 'nixos-description))
             (should (eq (paint "packages.x86_64-linux.hello") 'link))))
       (kill-buffer displayed))))
+
+(ert-deftest nixos-detail-build-inputs-link-package-names ()
+  "Build input names are list-link keys that browse the package."
+  (let ((dep (make-hash-table :test 'equal))
+        (opened nil))
+    (puthash "name" "ncurses" dep)
+    (puthash "storePath" "/nix/store/ncurses" dep)
+    (let* ((details (nixos--package-details
+                     "htop"
+                     (list (cons 'buildInputs (vector dep)))
+                     nil))
+           (entry (car (cdr (assoc "Build Inputs" details))))
+           (key (car entry))
+           (link (get-text-property 0 'list-value key)))
+      (should (list-link-p link))
+      (should (list-path-p (cdr entry)))
+      (cl-letf (((symbol-function 'nixos-package)
+                 (lambda (name) (setq opened name))))
+        (list-value-visit link))
+      (should (equal opened "ncurses")))))
+
+(ert-deftest nixos-flake-output-details-link-outputs ()
+  "A flake output row links its name and value to the node buffer."
+  (let ((cache (make-hash-table :test 'equal))
+        (node (make-hash-table :test 'equal))
+        (opened nil))
+    (puthash "type" "derivation" node)
+    (puthash "description" "A greeting program" node)
+    (puthash "packages.x86_64-linux.hello" node cache)
+    (let* ((entry (car (nixos--flake-output-details cache ".")))
+           (key (car entry))
+           (value (cdr entry)))
+      (should (list-link-p value))
+      (should (string-match-p "derivation" (list-value-text value)))
+      (should (string-match-p "A greeting program"
+                              (list-value-text value)))
+      (cl-letf (((symbol-function 'nixos--display-flake)
+                 (lambda (name node ref)
+                   (setq opened (list name node ref)))))
+        (list-value-visit (get-text-property 0 'list-value key)))
+      (should (equal (car opened) "packages.x86_64-linux.hello"))
+      (should (equal (nth 2 opened) ".")))))
+
+(ert-deftest nixos-detail-build-inputs-keep-duplicate-names-unique ()
+  "Duplicate input names get unique keys, each with its own store path."
+  (let ((first (make-hash-table :test 'equal))
+        (second (make-hash-table :test 'equal)))
+    (puthash "name" "dup" first)
+    (puthash "storePath" "/nix/store/aaa-dup" first)
+    (puthash "name" "dup" second)
+    (puthash "storePath" "/nix/store/bbb-dup" second)
+    (let* ((details (nixos--package-details
+                     "htop"
+                     (list (cons 'buildInputs (vector first second)))
+                     nil))
+           (inputs (cdr (assoc "Build Inputs" details))))
+      (should (= (length inputs) 2))
+      (should-not (equal (car (car inputs)) (car (cadr inputs))))
+      (should (equal (list-path-path (cdr (car inputs)))
+                     "/nix/store/aaa-dup"))
+      (should (equal (list-path-path (cdr (cadr inputs)))
+                     "/nix/store/bbb-dup"))
+      (should (equal (substring-no-properties (car (cadr inputs)))
+                     "dup (2)")))))
+
+(ert-deftest nixos-flake-visit-output-visits-any-typed-value ()
+  "Overview RET visits URL and path values as well as output links."
+  (let ((opened nil))
+    (cl-letf (((symbol-function 'browse-url)
+               (lambda (url) (setq opened url))))
+      (with-temp-buffer
+        (insert (list-value-text
+                 (nixos--url-value "https://example.com/x"))
+                "\n")
+        (goto-char (point-min))
+        (nixos-flake-visit-output)
+        (should (equal opened "https://example.com/x")))))
+  (let ((opened nil))
+    (cl-letf (((symbol-function 'find-file)
+               (lambda (file) (setq opened file))))
+      (with-temp-buffer
+        (insert (list-value-text (list-path-create :path "/tmp/a")) "\n")
+        (goto-char (point-min))
+        (nixos-flake-visit-output)
+        (should (equal opened "/tmp/a")))))
+  (with-temp-buffer
+    (insert "plain text\n")
+    (goto-char (point-min))
+    (should-error (nixos-flake-visit-output) :type 'user-error)))
 
 (provide 'nixos-test)
 ;;; nixos-test.el ends here

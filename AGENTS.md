@@ -4,9 +4,9 @@
 
 `nixos.el` is an Emacs package that browses NixOS options, Nix packages and
 Nix flake outputs.  It serves `completing-read` and `list-mode` table
-front ends, and it renders details as `magit-section` trees.  Two opt-in
-layers add Org links and Evil bindings.  Emacs 31.1 is the floor.  The
-license is AGPL3+, and the package is named `nixos`.
+front ends, and it renders details through `list-mode`'s detail layer.
+Two opt-in layers add Org links and Evil bindings.  Emacs 31.1 is the
+floor.  The license is AGPL3+, and the package is named `nixos`.
 
 The user-facing feature list, the key tables and the short-display behavior
 live in `README.org`.
@@ -43,33 +43,35 @@ live in `README.org`.
 
 ## Architecture
 
-A command fills a cache, a display function stores the fetched data in a
-`nixos--browse-` local, and `nixos--render` rebuilds the buffer as a
-`magit-section` tree from one section hook.
+A command fills a cache, a display function stores the origin fields in
+`nixos--browse-` locals, installs a `nixos-detail-row` with the data, and
+renders its `list-row-details` map through `list-detail-render`.
 
 ### Detail buffers
 
-`nixos--render` erases the buffer, opens one `nixos-detail` root section and
-runs a section hook through `magit-run-section-hook`.  Four defcustoms list
-the inserters, one per buffer kind.  A user reorders or drops a section with
-`setopt`.  Do not add a second knob that lists sections.
+`nixos-browse-mode` derives from `list-detail-mode`.  A `nixos-detail-row`
+carries `type`, `name`, `data`, `source`, `position` and `ref`; its
+`list-row-details` method returns the ordered map of its kind.  The
+builders (`nixos--option-details`, `nixos--package-details`,
+`nixos--flake-details` and `nixos--flake-overview-details`) hold the
+fields.  There are no section-hook defcustoms: a section is a container
+map value, a field is a scalar, and a nil item value prints its key alone.
 
-A section value must stay stable across renders and unique among its
-siblings.  Point keeping and the fold cache both key on it.  Use the module
-path of an input and not its bare name, because one lock node can sit under
-two parents.
+Use the list-mode typed values: `url` for URLs and forge references,
+`list-path` for store paths, source positions and flake source paths,
+`list-link` for clickable names, and `list-cell` for face runs inside a
+cell.  A detail map key is a string key path; keep it stable across a
+refresh and unique among its siblings.
 
 ### Point keeping and folds
 
-`nixos--render` records the section at point, the line offset inside that
-section and the column.  `nixos--restore-record` hands the record to
-`magit-section-goto-successor`.  A render that dropped the section leaves
-point at `point-min`.  A line that a reader must keep needs a section of its
-own.  A line added inside a section moves the reader to the line that now
-sits on the recorded offset.  A line added above a section moves nothing.
-
-`magit-section-visibility-cache` carries the folds, keyed by the section
-value, so a render restores them without extra code.
+`list-detail-render` restores point to the section ident and line of the
+previous render, and `magit-section`'s visibility cache keys a fold by
+the key path, so a refresh keeps both.  A display function reuses the
+buffer through `nixos--ensure-browse-mode`; calling `nixos-browse-mode`
+again clears the fold state of `list-detail-mode`.  A line that a reader
+must keep needs its own map entry; a platform item that names an output
+or an input has its own key path.
 
 ### Browse tables
 
@@ -112,18 +114,21 @@ A flake does not use it.  A flake buffer carries `nixos--browse-flake-ref`.
 
 ### Display text
 
-`nixos--display-path` and `nixos--display-url` return shortened text, and
-they keep the real value in the `nixos-path` and `nixos-url` text
-properties.  Every command, bookmark, button action and `nixos--browse-`
-local reads the real value.  Never read a path or a URL from the buffer
-text.  A URL inside a description belongs to `goto-address-mode`, which
-marks it with an overlay.
+Reference values carry the real URL or path under the `list-value` text
+property through `list-mode-value`: `url` values use
+`buffer-url-pretty-print` and `list-path` values use
+`tired-shorten-path`, each guarded in the library.  Every command,
+bookmark, key link action and `nixos--browse-` local reads the real
+value.  Never read a path or a URL from the buffer text.  A URL inside a
+description belongs to `goto-address-mode`, which marks it with an
+overlay.
 
 ### Optional integrations
 
-`tired`, `buffer-url`, `embark`, `org` and `evil` stay out of
-`Package-Requires`.  Guard a call with `fboundp`, guard a hook with
-`with-eval-after-load`, and guard a test with `skip-unless`.
+`embark`, `org` and `evil` stay out of `Package-Requires`, and `tired`
+and `buffer-url` stay optional to `list-mode-value`.  Guard a call with
+`fboundp`, guard a hook with `with-eval-after-load`, and guard a test
+with `skip-unless`.
 
 ## Rules
 
@@ -143,15 +148,17 @@ marks it with an overlay.
 - Declare an external variable that a soft dependency owns with a
   value-less `(defvar var)`.  A value would replace the `defcustom` of the
   package that owns the variable when `nixos.el` loads first.
-- Paint buffer text through `nixos--propertize` only.  `magit-section-mode`
-  turns on fontification, and fontification drops a bare `face` property.
+- Paint table text through `nixos--propertize`, and detail faces through
+  `list-cell` or a typed value.  `list-detail` keeps both `face` and
+  `font-lock-face` on every line.
+- Detail values use the `list-mode` typed values: `url`, `list-path`,
+  `list-link` and `list-cell`.  Do not restore the old `nixos-url`,
+  `nixos-path` or custom point-record machinery.
 - Keep `nixos--package-output-re` on both `legacyPackages` and `packages`.
   A narrower regexp leaks the other prefix into an entry name and into the
   Nix export.
-- A heading carries no colon.  `magit-insert-child-count` rewrites a colon
-  heading after its children recorded their positions, and that shifts the
-  positions.  Write the count into the heading text before the children
-  exist.
+- A detail map label carries no colon; `list-detail` adds it.  A section
+  heading carries no colon either.
 ## Conventions
 
 - Follow checkdoc: an imperative summary under 80 columns, the body on the
@@ -175,10 +182,10 @@ marks it with an overlay.
 - `checkPhase` loads `test/*-test.el` by glob, so a new file needs no flake
   edit.  It calls `package-initialize` first, so a test never skips for a
   dependency the build has.  A behavior change ships a test.
-- A section test reads the tree through `magit-current-section`, `(oref
-  section type)`, `(oref section value)` and `(oref section hidden)`.  It
-  does not read the buffer text.  A fold hides its body, so `search-forward`
-  skips it.
+- A detail section test reads the tree through `magit-current-section`,
+  `(oref section value)` as the key path, `(oref section hidden)` and
+  `(oref section content)`.  It does not read the buffer text.  A fold
+  hides its body, so `search-forward` skips it.
 - A table test builds its buffer with the mode, calls
   `nixos--browse-table-refresh` once and reads the rows through
   `list-row-key` and `list-row-cells`.  It never calls `tabulated-list-print`
@@ -196,12 +203,12 @@ marks it with an overlay.
 | Dependency | Required | Why |
 |---|---|---|
 | Emacs 31.1 | yes | the Emacs the build, lint gate and ERT phase run on. `json-parse-buffer`, `defvar-keymap` and `with-memoization` are the newest APIs the code uses. |
-| magit-section | yes | the detail buffers are its section trees |
-| list-mode | yes | the browse tables derive from it; it owns the row print, the sort, the point keeping and the column fit |
+| magit-section | yes | `list-detail-mode` and the detail folds are its section trees |
+| list-mode | yes | the browse tables and the detail buffers derive from it; it owns the row print, the detail map render, the typed values, the sort, the point keeping and the column fit |
 | nix-mode | yes, install only | `nix-instantiate-executable` and `nix-executable`.  Every runtime use guards on `boundp` |
 | nix CLI | optional | `nix flake show`, `nix flake metadata` and the `nix eval` of `nixos-flake-package-paths` |
 | org-mode | optional | `ol-nixos.el` |
 | evil | optional | `evil-nixos.el` |
-| tired | optional | `tired-shorten-path` in `nixos--display-path` |
-| buffer-url | optional | `buffer-url-pretty-print` in `nixos--display-url` |
+| tired | optional | `tired-shorten-path` for `list-path` values in detail buffers |
+| buffer-url | optional | `buffer-url-pretty-print` for `url` values in detail buffers |
 | embark | optional | export targets and actions |

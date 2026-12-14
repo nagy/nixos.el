@@ -208,8 +208,7 @@ layer adds one for `nixos-browse-mode'."
                         (apply #'append
                                (mapcar #'car evil-fold-list))))
           (evil-local-mode 1)
-          (goto-char (point-min))
-          (search-forward "nixos/modules/foo.nix")
+          (goto-char (oref section start))
           (evil-close-fold)
           (should (oref section hidden))
           (evil-open-fold)
