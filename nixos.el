@@ -47,7 +47,8 @@
 ;;
 ;; Both commands use the standard completion framework, so they work
 ;; with icomplete, vertico, fido-mode, etc.  Annotation support is
-;; provided out of the box.
+;; provided out of the box.  Each display command and its browse table
+;; command share one `list-collection' from `list-mode-collection'.
 ;;
 ;; Deep integration:
 ;;
@@ -81,6 +82,7 @@
 (require 'json)
 (require 'goto-addr)
 (require 'list-mode)
+(require 'list-mode-collection)
 (require 'list-mode-detail)
 (require 'magit-section)
 (require 'nix-mode)
@@ -427,20 +429,6 @@ open the whole table under a buffer name that claims a search."
    (nixos--slurp-description
     (gethash candidate (nixos--options-load)))))
 
-(defun nixos--option-collection (string predicate action)
-  "Return the completion collection for NixOS options.
-See `completing-read' for the meaning of STRING, PREDICATE and
-ACTION."
-  (pcase action
-    ('metadata
-     '(metadata
-       (category . nixos-option)
-       (annotation-function . nixos--option-annotate)))
-    (_
-     (complete-with-action action
-                           (hash-table-keys (nixos--options-load))
-                           string predicate))))
-
 
 ;;; Packages
 
@@ -450,21 +438,6 @@ ACTION."
     (nixos--annotate
      (nixos--slurp-description
       (gethash full-key (nixos--packages-load))))))
-
-(defun nixos--package-collection (string predicate action)
-  "Return the completion collection for Nix packages.
-See `completing-read' for the meaning of STRING, PREDICATE and
-ACTION."
-  (pcase action
-    ('metadata
-     '(metadata
-       (category . nixos-package)
-       (annotation-function . nixos--package-annotate)))
-    (_
-     (nixos--packages-load)              ; ensure nixos--packages-keys exists
-     (complete-with-action action
-                           nixos--packages-keys
-                           string predicate))))
 
 
 ;;; Browse Major Mode
@@ -1175,6 +1148,68 @@ installed Nix package."
     (pop-to-buffer buf nixos-display-buffer-action)))
 
 
+;;; Collections
+
+(defvar nixos-option-history nil
+  "History of the NixOS option prompts.")
+
+(defvar nixos-package-history nil
+  "History of the Nix package prompts.")
+
+(defun nixos--display-option-named (name)
+  "Display the NixOS option NAME or signal a `user-error'."
+  (let ((data (gethash name (nixos--options-load))))
+    (if data
+        (nixos--display-option name data)
+      (user-error "Option `%s' not found" name))))
+
+(defun nixos--display-package-named (name)
+  "Display the Nix package NAME or signal a `user-error'."
+  (let ((info (nixos--package-meta name)))
+    (if info
+        (nixos--display-package name info)
+      ;; Fall back to the search JSON data.  The load runs first,
+      ;; because it is what derives `nixos--package-key-prefix'.
+      (let* ((items (nixos--packages-load))
+             (full-key (concat nixos--package-key-prefix name))
+             (data (gethash full-key items)))
+        (if data
+            (nixos--display-package
+             name
+             (list (cons 'meta data)))
+          (user-error "Package `%s' not found" name))))))
+
+(defun nixos--option-collection ()
+  "Return the `list-collection' of NixOS options."
+  (list-collection-create
+   :name 'nixos-option
+   :category 'nixos-option
+   :history 'nixos-option-history
+   :rows (lambda (_context)
+           (hash-table-keys (nixos--options-load)))
+   :label (lambda (row _context) row)
+   :annotation (lambda (row _context) (nixos--option-annotate row))
+   :resolve (lambda (input _context) input)
+   :visit (lambda (row _context) (nixos--display-option-named row))
+   :open (lambda (context)
+           (funcall 'nixos-browse-options--open context))))
+
+(defun nixos--package-collection ()
+  "Return the `list-collection' of Nix packages."
+  (list-collection-create
+   :name 'nixos-package
+   :category 'nixos-package
+   :history 'nixos-package-history
+   :rows (lambda (_context)
+           (nixos--packages-load)
+           nixos--packages-keys)
+   :label (lambda (row _context) row)
+   :annotation (lambda (row _context) (nixos--package-annotate row))
+   :resolve (lambda (input _context) input)
+   :visit (lambda (row _context) (nixos--display-package-named row))
+   :open (lambda (context)
+           (funcall 'nixos-browse-packages--open context))))
+
 ;;; Flakes
 
 (defun nixos--display-flake (name data &optional ref)
@@ -1720,13 +1755,11 @@ When called interactively, prompt with completion.  When
 OPTION-NAME is provided non-interactively, display that option
 directly."
   (interactive)
-  (let ((cand (or option-name
-                  (completing-read "nixos-option> "
-                                   #'nixos--option-collection))))
-    (let ((data (gethash cand (nixos--options-load))))
-      (if data
-          (nixos--display-option cand data)
-        (user-error "Option `%s' not found" cand)))))
+  (if option-name
+      (nixos--display-option-named option-name)
+    (list-collection-display (nixos--option-collection)
+                             "nixos-option> ")))
+
 
 ;;;###autoload
 (defun nixos-package (&optional package-name)
@@ -1739,22 +1772,11 @@ Package metadata (including the store path for requisites view)
 is obtained from `nix-instantiate' when available; otherwise the
 contents of `nixos-search-json-file' are shown."
   (interactive)
-  (let ((cand (or package-name
-                  (completing-read "nix-pkg> "
-                                   #'nixos--package-collection))))
-    (let ((info (nixos--package-meta cand)))
-      (if info
-          (nixos--display-package cand info)
-        ;; Fall back to the search JSON data.  The load runs first,
-        ;; because it is what derives `nixos--package-key-prefix'.
-        (let* ((items (nixos--packages-load))
-               (full-key (concat nixos--package-key-prefix cand))
-               (data (gethash full-key items)))
-          (if data
-              (nixos--display-package
-               cand
-               (list (cons 'meta data)))
-            (user-error "Package `%s' not found" cand)))))))
+  (if package-name
+      (nixos--display-package-named package-name)
+    (list-collection-display (nixos--package-collection)
+                             "nix-pkg> ")))
+
 
 ;;;###autoload
 (defun nixos-package-local ()
@@ -2233,7 +2255,7 @@ stays.  A table mode adds this function to
                                              columns sort-key
                                              extract-fields
                                              visit-fn url-fmt cache-fn
-                                             key-fn group-fn)
+                                             key-fn group-fn collection-fn)
   "Define a `list-mode' browse table for TYPE (a symbol, e.g. option).
 TYPE names the mode, its keymap, its command and its helper
 functions.  MODE-LABEL is the mode line indicator.  BUFFER-NAME is
@@ -2244,7 +2266,8 @@ is the command that opens a detail buffer.  URL-FMT is the URL
 template of the search command.  CACHE-FN returns the cache hash
 table, and KEY-FN shortens a cache key to an entry name.  GROUP-FN,
 when non-nil, takes an entry name and returns the group name of
-that entry.  Internal use only."
+that entry.  COLLECTION-FN returns the `list-collection' of the
+table.  Internal use only."
   (declare (indent 1))
   (let* ((typestr (symbol-name type))
          (mode (intern (format "nixos-browse-%ss-mode" typestr)))
@@ -2252,6 +2275,7 @@ that entry.  Internal use only."
          (visit (intern (format "nixos-browse-%ss-visit" typestr)))
          (search-url (intern (format "nixos-browse-%ss-search-url" typestr)))
          (cmd (intern (format "nixos-browse-%ss" typestr)))
+         (open-fn (intern (format "nixos-browse-%ss--open" typestr)))
          (row-fn (intern (format "nixos-browse-%ss--row" typestr)))
          (rows-fn (intern (format "nixos-browse-%ss--rows" typestr)))
          (current-name-fn (intern (format "nixos-browse-%ss--current-name" typestr))))
@@ -2348,6 +2372,28 @@ the list." typestr)
                (browse-url (nixos--search-url ,url-fmt (,current-name-fn))))
           nil)
 
+       (defun ,open-fn (context)
+         ,(format "Display the Nix %s table for CONTEXT.
+CONTEXT is a plist with :name-list and :name-prefix." typestr)
+         (let ((name-list (plist-get context :name-list))
+               (name-prefix (plist-get context :name-prefix)))
+           (let ((buf-name (if name-prefix
+                               (concat (substring ,buffer-name 0 -1)
+                                       ": " name-prefix "*")
+                             ,buffer-name)))
+             (let ((buf (get-buffer-create buf-name)))
+               (with-current-buffer buf
+                 (,mode)
+                 (setq-local nixos--browse-name-list name-list)
+                 (setq-local nixos--browse-name-prefix name-prefix)
+                 (setq-local default-directory
+                             (or (nixos--ensure-nixpkgs-root)
+                                 default-directory)))
+               ;; The first print fits the columns of the selected window,
+               ;; so the buffer takes that window before the rows print.
+               (switch-to-buffer buf)
+               (nixos--browse-table-refresh)))))
+
        ;;;###autoload
        (defun ,cmd (&optional name-list name-prefix)
          ,(format "Display Nix %s in a browsable table.
@@ -2368,22 +2414,9 @@ to coexist in separate buffers.
 Emacs' built-in narrowing (\\[narrow-to-defun] etc.) can be used
 to filter the view in-place." typestr typestr mode-map visit search-url)
          (interactive)
-         (let ((buf-name (if name-prefix
-                             (concat (substring ,buffer-name 0 -1)
-                                     ": " name-prefix "*")
-                           ,buffer-name)))
-           (let ((buf (get-buffer-create buf-name)))
-             (with-current-buffer buf
-               (,mode)
-               (setq-local nixos--browse-name-list name-list)
-               (setq-local nixos--browse-name-prefix name-prefix)
-               (setq-local default-directory
-                           (or (nixos--ensure-nixpkgs-root)
-                               default-directory)))
-             ;; The first print fits the columns of the selected window,
-             ;; so the buffer takes that window before the rows print.
-             (switch-to-buffer buf)
-             (nixos--browse-table-refresh)))))))
+         (list-collection-display-list
+          (funcall ',collection-fn)
+          (list :name-list name-list :name-prefix name-prefix))))))
 
 (defun nixos--option-columns ()
   "Return the columns of the option table.
@@ -2413,6 +2446,7 @@ keeps the width of a short type word."
   :visit-fn nixos-option
   :url-fmt nixos-option-search-url-template
   :cache-fn nixos--options-load
+  :collection-fn nixos--option-collection
   :key-fn nil)
 
 
@@ -2470,6 +2504,7 @@ as a version and not as the text that it prints."
   :visit-fn nixos-package
   :url-fmt nixos-package-search-url-template
   :cache-fn nixos--packages-load
+  :collection-fn nixos--package-collection
   :key-fn (lambda (k) (string-remove-prefix nixos--package-key-prefix k)))
 
 

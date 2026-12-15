@@ -31,12 +31,17 @@ interfaces for browsing NixOS options and Nix packages from Emacs.
 - Detail buffers use the =list-mode= detail layer: aligned fields,
   foldable sections with counts, and typed URL, path and link values
 - Completion annotations, eldoc, and bookmark support
+- The option and package prompts and their browse tables share one
+  =list-collection= declaration from =list-mode-collection=
 
 * Usage
 
 After installing, use =M-x nixos-browse-options= or =M-x nixos-browse-packages=
 to browse NixOS options and Nix packages.
 Jump directly to a package with =M-x nixos-package=.
+The display command and the browse table of each kind share one
+=list-collection= declaration, so completion labels, annotations, raw
+input handling, display visits and table opening cannot drift.
 
 In a table buffer, =RET= opens the entry, =o= and =mouse-2= open it in
 another window, =w= copies its name, =b= opens search.nixos.org, =S=

@@ -14,7 +14,7 @@ live in `README.org`.
 ## Layout
 
 - `nixos.el`: caches, Nix callers, browse mode, detail buffers, flake
-  browser, browse tables, Embark glue.
+  browser, collection declarations, browse tables, Embark glue.
 - `ol-nixos.el`: Org link types.  Opt-in, the user loads it.
 - `evil-nixos.el`: Evil bindings.  Opt-in, the user loads it.
 - `test/`: ERT suites, one file per source unit.
@@ -72,6 +72,19 @@ buffer through `nixos--ensure-browse-mode`; calling `nixos-browse-mode`
 again clears the fold state of `list-detail-mode`.  A line that a reader
 must keep needs its own map entry; a platform item that names an output
 or an input has its own key path.
+
+### Collections
+
+`nixos-option` and `nixos-browse-options` share one `list-collection`
+from `list-mode-collection`, and `nixos-package` and
+`nixos-browse-packages` share another.  The collection holds the cached
+names as rows, their labels and annotations, raw input resolution, the
+display visit and the table opener.  The display commands read one row
+through `list-collection-display`; the generated browse commands open
+the table through `list-collection-display-list` with the context of
+`name-list` and `name-prefix`.  The concurrency rule of `list-mode`
+stays: completion rows are synchronous from the cache, while the table
+opener reloads the rows into the list buffer.
 
 ### Browse tables
 
@@ -174,6 +187,10 @@ with `skip-unless`.
   defvars before you change a table.  A table that needs a behavior the
   library lacks gets it from the library, not from a printer or a fit of
   its own.
+- A display command and its browse table command share one
+  `list-collection` from `list-mode-collection`; it owns the cached rows,
+  labels, annotations, raw input resolution, visit and table opener.  Do
+  not hand-write a completion table or table opener beside it.
 
 ## Testing
 

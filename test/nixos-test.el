@@ -159,7 +159,9 @@ bound from PACKAGES."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("services.foo.enable" :description "foo"))
-    (let ((meta (nixos--option-collection "" t 'metadata)))
+    (let* ((collection (nixos--option-collection))
+           (table (list-collection-completion-table collection))
+           (meta (funcall table "" nil 'metadata)))
       (should (consp meta))
       (should (eq (car meta) 'metadata))
       (should (eq (alist-get 'category (cdr meta)) 'nixos-option))
@@ -172,7 +174,9 @@ bound from PACKAGES."
        '("services.foo.enable" :description "foo")
        '("services.bar.enable" :description "bar")
        '("system.stateVersion" :description "version"))
-    (let ((cands (nixos--option-collection "services" nil t)))
+    (let* ((table (list-collection-completion-table
+                   (nixos--option-collection)))
+           (cands (funcall table "services" nil t)))
       (should (equal (sort (copy-sequence cands) #'string<)
                      '("services.bar.enable" "services.foo.enable"))))))
 
@@ -181,7 +185,9 @@ bound from PACKAGES."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("foo" :description "bar"))
-    (should-not (nixos--option-collection "zzz" nil t))))
+    (let ((table (list-collection-completion-table
+                  (nixos--option-collection))))
+      (should-not (funcall table "zzz" nil t)))))
 
 
 ;;; Package collection & annotation
@@ -205,7 +211,9 @@ bound from PACKAGES."
          :pname "htop")
        '("legacyPackages.x86_64-linux.neovim"
          :pname "neovim"))
-    (let ((cands (nixos--package-collection "" nil t)))
+    (let* ((table (list-collection-completion-table
+                   (nixos--package-collection)))
+           (cands (funcall table "" nil t)))
       (should (equal (sort (copy-sequence cands) #'string<)
                      '("htop" "neovim"))))))
 
@@ -216,7 +224,9 @@ bound from PACKAGES."
        '("legacyPackages.x86_64-linux.python3" :pname "python3")
        '("legacyPackages.x86_64-linux.python39" :pname "python39")
        '("legacyPackages.x86_64-linux.htop" :pname "htop"))
-    (let ((cands (nixos--package-collection "python" nil t)))
+    (let* ((table (list-collection-completion-table
+                   (nixos--package-collection)))
+           (cands (funcall table "python" nil t)))
       (should (equal (sort (copy-sequence cands) #'string<)
                      '("python3" "python39"))))))
 
@@ -664,6 +674,21 @@ The link is an overlay, so a copy of the buffer text stays plain."
        '("foo" :description "bar"))
     (should-error (nixos-option "nonexistent"))))
 
+(ert-deftest nixos-option-interactive-uses-collection ()
+  "The option command reads a row through its collection."
+  (nixos-test--with-options
+      (nixos-test--options-hash
+       '("services.foo.enable" :description "Enable foo"))
+    (let ((displayed nil))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _arguments) "services.foo.enable"))
+                ((symbol-function 'pop-to-buffer)
+                 (lambda (buf &optional _action) (setq displayed buf))))
+        (call-interactively #'nixos-option))
+      (should displayed)
+      (when (buffer-live-p displayed)
+        (kill-buffer displayed)))))
+
 (ert-deftest nixos-package-noninteractive-no-nix-instantiate ()
   "`nixos-package' falls back to search JSON when nix-instantiate is absent."
   (nixos-test--with-packages
@@ -766,11 +791,17 @@ found nothing on a fresh session."
 
 (ert-deftest nixos-package-collection-metadata ()
   "The metadata action names the nixos-package category and annotator."
-  (let ((meta (nixos--package-collection "" nil 'metadata)))
-    (should (consp meta))
-    (should (eq (car meta) 'metadata))
-    (should (eq (alist-get 'category (cdr meta)) 'nixos-package))
-    (should (assq 'annotation-function (cdr meta)))))
+  (nixos-test--with-packages
+      (nixos-test--packages-hash
+       '("legacyPackages.x86_64-linux.htop"
+         :pname "htop" :description "viewer"))
+    (let* ((table (list-collection-completion-table
+                   (nixos--package-collection)))
+           (meta (funcall table "" nil 'metadata)))
+      (should (consp meta))
+      (should (eq (car meta) 'metadata))
+      (should (eq (alist-get 'category (cdr meta)) 'nixos-package))
+      (should (assq 'annotation-function (cdr meta))))))
 
 
 ;;; Thing-at-point
@@ -1311,7 +1342,7 @@ width, so the span must not reach into the blank padding."
                                         "A very long option description that fills the column."))))
            (widths (mapcar (lambda (column) (nth 1 column))
                            (append (list-mode--fit-columns
-                                    (nixos--option-columns) entries 70)
+                                    (nixos--option-columns) entries 70 nil nil)
                                    nil))))
       (should (>= (nth 0 widths) 12))
       (should (>= (nth 2 widths) 18)))))
