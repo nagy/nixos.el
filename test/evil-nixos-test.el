@@ -155,13 +155,14 @@ column suffix is what splits, not the first colon."
   (let ((nixos--options-cache (evil-nixos-test--hash))
         (nixos--nixpkgs-root nil)
         (refreshed nil))
-    (let ((data (evil-nixos-test--hash
-                 "description" "Enable foo"
-                 "declarations" ["nixos/modules/foo.nix"])))
-      (puthash "services.foo.enable" data nixos--options-cache)
+    (let* ((data (evil-nixos-test--hash
+                  "description" "Enable foo"
+                  "declarations" ["nixos/modules/foo.nix"]))
+           (option (nixos-option-from-json "services.foo.enable" data)))
+      (puthash "services.foo.enable" option nixos--options-cache)
       (cl-letf (((symbol-function 'pop-to-buffer)
                  (lambda (buf &optional _action) (set-buffer buf))))
-        (nixos--display-option "services.foo.enable" data)
+        (nixos--display-option option)
         (evil-local-mode 1)
         (goto-char (point-min))
         (should (eq (key-binding (kbd "gr")) #'nixos-browse-refresh))
@@ -175,12 +176,13 @@ column suffix is what splits, not the first colon."
   "`TAB' folds the section around point in the normal state."
   (let ((nixos--options-cache (evil-nixos-test--hash))
         (nixos--nixpkgs-root nil))
-    (let ((data (evil-nixos-test--hash
-                 "description" "Enable foo"
-                 "declarations" ["nixos/modules/foo.nix"])))
+    (let* ((data (evil-nixos-test--hash
+                  "description" "Enable foo"
+                  "declarations" ["nixos/modules/foo.nix"]))
+           (option (nixos-option-from-json "services.foo.enable" data)))
       (cl-letf (((symbol-function 'pop-to-buffer)
                  (lambda (buf &optional _action) (set-buffer buf))))
-        (nixos--display-option "services.foo.enable" data)
+        (nixos--display-option option)
         (evil-local-mode 1)
         (goto-char (point-min))
         (search-forward "nixos/modules/foo.nix")
@@ -195,12 +197,13 @@ column suffix is what splits, not the first colon."
 layer adds one for `nixos-browse-mode'."
   (let ((nixos--options-cache (evil-nixos-test--hash))
         (nixos--nixpkgs-root nil))
-    (let ((data (evil-nixos-test--hash
-                 "description" "Enable foo"
-                 "declarations" ["nixos/modules/foo.nix"])))
+    (let* ((data (evil-nixos-test--hash
+                  "description" "Enable foo"
+                  "declarations" ["nixos/modules/foo.nix"]))
+           (option (nixos-option-from-json "services.foo.enable" data)))
       (cl-letf (((symbol-function 'pop-to-buffer)
                  (lambda (buf &optional _action) (set-buffer buf))))
-        (nixos--display-option "services.foo.enable" data)
+        (nixos--display-option option)
         (let ((section (progn (goto-char (point-min))
                               (search-forward "Declared by")
                               (magit-current-section))))

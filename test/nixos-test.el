@@ -59,6 +59,26 @@ converted to strings by stripping the leading colon."
 
 (defalias 'nixos-test--packages-hash #'nixos-test--options-hash)
 
+(defun nixos-test--option-table (raw)
+  "Return an option cache of `nixos-option' objects from RAW entries."
+  (let ((table (make-hash-table :test 'equal)))
+    (maphash (lambda (name data)
+               (puthash name (nixos-option-from-json name data) table))
+             raw)
+    table))
+
+(defun nixos-test--package-table (raw)
+  "Return a package cache of `nixos-package' objects from RAW entries."
+  (let ((table (make-hash-table :test 'equal)))
+    (maphash (lambda (key data)
+               (let ((name (if (string-match nixos--package-output-re key)
+                               (substring key (match-end 0))
+                             key)))
+                 (puthash name (nixos-package-from-search name data)
+                          table)))
+             raw)
+    table))
+
 (defun nixos-test--flake-package-json (&rest pairs)
   "Return the parsed flake package JSON built from PAIRS.
 PAIRS alternate a package name and its store path, where a nil path
@@ -75,53 +95,60 @@ marks a package that failed to evaluate."
     table))
 
 (defmacro nixos-test--with-options (options &rest body)
-  "Bind OPTIONS to `nixos--options-cache' while BODY runs."
+  "Bind OPTIONS as a `nixos-option' cache while BODY runs."
   (declare (indent 1))
-  `(let ((nixos--options-cache ,options))
+  `(let ((nixos--options-cache (nixos-test--option-table ,options)))
      ,@body))
 
 (defmacro nixos-test--with-packages (packages &rest body)
-  "Bind PACKAGES into the package caches while BODY runs.
+  "Bind PACKAGES as a `nixos-package' cache while BODY runs.
 BODY sees `nixos--packages-cache' and `nixos--packages-keys'
 bound from PACKAGES."
   (declare (indent 1))
-  `(let* ((nixos--packages-cache ,packages)
+  `(let* ((nixos--packages-cache (nixos-test--package-table ,packages))
           (nixos--package-key-prefix "legacyPackages.x86_64-linux.")
           (nixos--packages-keys
-           (sort (mapcar (lambda (k)
-                           (string-remove-prefix
-                            "legacyPackages.x86_64-linux." k))
-                         (hash-table-keys nixos--packages-cache))
-                 #'string<)))
+           (sort (hash-table-keys nixos--packages-cache) #'string<)))
      ,@body))
 
 
-(defmacro nixos-test--with-rendered-option (data &rest body)
-  "Render DATA as an option detail buffer and run BODY there."
+(defun nixos-test--package-details (info &optional name)
+  "Return the detail map built from package INFO for NAME."
+  (nixos--package-details
+   (nixos-package-from-info (or name "htop") info)))
+
+(defmacro nixos-test--with-rendered-option (option &rest body)
+  "Render OPTION as an option detail buffer and run BODY there."
   (declare (indent 1))
-  `(with-temp-buffer
-     (nixos-browse-mode)
-     (nixos--browse-setup 'option "services.foo.enable")
-     (nixos--install-detail-row
-      (nixos-detail-row-create
-       :key "services.foo.enable"
-       :type 'option
-       :name "services.foo.enable"
-       :data ,data))
-     ,@body))
+  `(let ((option ,option))
+     (with-temp-buffer
+       (nixos-browse-mode)
+       (nixos--browse-setup 'option (nixos-option-name option))
+       (nixos--install-detail-row
+        (nixos-detail-row-create
+         :key (list 'option (nixos-option-name option))
+         :object option))
+       ,@body)))
 
 ;;; Unit tests
 
-(ert-deftest nixos-slurp-description ()
-  "`nixos--slurp-description' reads the description, then the pname."
-  (let ((described (make-hash-table :test 'equal))
-        (named (make-hash-table :test 'equal))
-        (empty (make-hash-table :test 'equal)))
-    (puthash "description" "A test option" described)
-    (puthash "pname" "testpkg" named)
-    (should (equal (nixos--slurp-description described) "A test option"))
-    (should (equal (nixos--slurp-description named) "testpkg"))
-    (should (equal (nixos--slurp-description empty) ""))))
+(ert-deftest nixos-option-from-json ()
+  "`nixos-option-from-json' reads option fields and drops JSON null."
+  (let ((data (make-hash-table :test 'equal)))
+    (puthash "description" "A test option" data)
+    (puthash "type" "boolean" data)
+    (puthash "declarations" ["a.nix" "b.nix"] data)
+    (puthash "default" :null data)
+    (puthash "example" :null data)
+    (let ((option (nixos-option-from-json "services.foo" data)))
+      (should (nixos-option-p option))
+      (should (equal (nixos-option-name option) "services.foo"))
+      (should (equal (nixos-option-description option) "A test option"))
+      (should (equal (nixos-option-type option) "boolean"))
+      (should (equal (nixos-option-declarations option)
+                     '("a.nix" "b.nix")))
+      (should-not (nixos-option-default option))
+      (should-not (nixos-option-example option)))))
 
 
 ;;; Annotation
@@ -367,7 +394,6 @@ child count."
       (cl-letf (((symbol-function 'pop-to-buffer)
                  (lambda (buf &optional _action) (set-buffer buf))))
         (nixos--display-option
-         "services.foo.enable"
          (gethash "services.foo.enable" nixos--options-cache))
         (should (equal (nixos-test--root-values)
                        '("Name" "Type" "Default" "Description"
@@ -390,18 +416,18 @@ child count."
          :description "Enable foo"
          :declarations ["nixos/modules/foo.nix"]))
     (let* ((nixos--nixpkgs-root nil)
-           (data (gethash "services.foo.enable" nixos--options-cache))
-           (changed (copy-hash-table data)))
-      (puthash "description" "Enable foo, changed" changed)
+           (option (gethash "services.foo.enable" nixos--options-cache))
+           (changed (copy-nixos-option option)))
+      (setf (nixos-option-description changed) "Enable foo, changed")
       (cl-letf (((symbol-function 'pop-to-buffer)
                  (lambda (buf &optional _action) (set-buffer buf))))
-        (nixos--display-option "services.foo.enable" data)
+        (nixos--display-option option)
         (goto-char (point-min))
         (search-forward "Declared by")
         (magit-section-toggle (magit-current-section))
         (should (oref (magit-current-section) hidden))
         (cl-letf (((symbol-function 'nixos-option)
-                   (lambda (name) (nixos--display-option name changed))))
+                   (lambda (_name) (nixos--display-option changed))))
           (nixos-browse-refresh))
         (goto-char (point-min))
         (search-forward "Declared by")
@@ -427,7 +453,7 @@ child count."
                  (lambda (buf &optional _action)
                    (setq browse-buf buf)
                    (set-buffer buf))))
-        (nixos--display-package "htop" info)
+        (nixos--display-package (nixos-package-from-info "htop" info))
         (with-current-buffer browse-buf
           (should (equal (nixos-test--root-values)
                          '("Name" "Store path" "Version" "Maintainers"
@@ -445,19 +471,20 @@ new object proves that the buffer was erased and built again."
          :description "Enable foo"
          :declarations ["nixos/modules/foo.nix"]))
     (let ((nixos--nixpkgs-root nil)
-          (data (gethash "services.foo.enable" nixos--options-cache)))
+          (option (gethash "services.foo.enable" nixos--options-cache)))
       (cl-letf (((symbol-function 'pop-to-buffer)
                  (lambda (buf &optional _action) (set-buffer buf))))
-        (nixos--display-option "services.foo.enable" data)
+        (nixos--display-option option)
         (goto-char (point-min))
         (search-forward "Declared by")
         (let ((section (magit-current-section)))
-          (nixos--display-option "services.foo.enable" data)
+          (nixos--display-option option)
           (should (eq (magit-current-section) section))
           ;; Data that differs renders again, which builds new sections.
-          (let ((changed (copy-hash-table data)))
-            (puthash "description" "Enable foo, now with more text." changed)
-            (nixos--display-option "services.foo.enable" changed)
+          (let ((changed (copy-nixos-option option)))
+            (setf (nixos-option-description changed)
+                  "Enable foo, now with more text.")
+            (nixos--display-option changed)
             (goto-char (point-min))
             (search-forward "Declared by")
             (should-not (eq (magit-current-section) section))))
@@ -497,7 +524,7 @@ new object proves that the buffer was erased and built again."
           (puthash "b.two"
                    (let ((entry (make-hash-table :test 'equal)))
                      (puthash "description" "Second" entry)
-                     entry)
+                     (nixos-option-from-json "b.two" entry))
                    nixos--options-cache)
           (revert-buffer)
           (goto-char (point-min))
@@ -512,18 +539,18 @@ new object proves that the buffer was erased and built again."
          :description "one two three"
          :declarations ["nixos/modules/foo.nix"]))
     (let* ((nixos--nixpkgs-root nil)
-           (data (gethash "services.foo.enable" nixos--options-cache))
-           (changed (copy-hash-table data)))
-      (puthash "description" "one two, which runs much longer now three"
-               changed)
+           (option (gethash "services.foo.enable" nixos--options-cache))
+           (changed (copy-nixos-option option)))
+      (setf (nixos-option-description changed)
+            "one two, which runs much longer now three")
       (cl-letf (((symbol-function 'pop-to-buffer)
                  (lambda (buf &optional _action) (set-buffer buf))))
-        (nixos--display-option "services.foo.enable" data)
+        (nixos--display-option option)
         (goto-char (point-min))
         (search-forward "Example:")
         (let ((line (line-number-at-pos)))
           (cl-letf (((symbol-function 'nixos-option)
-                     (lambda (name) (nixos--display-option name changed))))
+                     (lambda (_name) (nixos--display-option changed))))
             (nixos-browse-refresh))
           (should (equal (oref (magit-current-section) value) '("Example")))
           (should (= (line-number-at-pos) line)))
@@ -577,7 +604,6 @@ The link is an overlay, so a copy of the buffer text stays plain."
               (cl-letf (((symbol-function 'pop-to-buffer)
                          (lambda (buf &optional _action) (set-buffer buf))))
                 (nixos--display-option
-                 "services.foo.enable"
                  (gethash "services.foo.enable" nixos--options-cache))
                 (should (equal tmp-root default-directory))
                 (kill-buffer))))
@@ -723,11 +749,12 @@ found nothing on a fresh session."
                  (setq nixos--package-key-prefix
                        "legacyPackages.x86_64-linux.")
                  (setq nixos--packages-cache
-                       (nixos-test--packages-hash
-                        '("legacyPackages.x86_64-linux.htop"
-                          :pname "htop"
-                          :version "3.0"
-                          :description "process viewer")))))
+                       (nixos-test--package-table
+                        (nixos-test--packages-hash
+                         '("legacyPackages.x86_64-linux.htop"
+                           :pname "htop"
+                           :version "3.0"
+                           :description "process viewer"))))))
               ((symbol-function 'nixos--package-meta)
                (lambda (_) nil))
               ((symbol-function 'pop-to-buffer)
@@ -752,10 +779,12 @@ found nothing on a fresh session."
                  (lambda (buf &optional _action) (setq displayed buf)))
                 ;; Mock nixos--package-meta to return metadata with outPath.
                 ((symbol-function 'nixos--package-meta)
-                 (lambda (_)
-                   (list (cons 'meta meta-ht)
-                         (cons 'outPath
-                               "/nix/store/fmnh7ka0srnsnh7ccykyb0ml548d14hl-htop-3.5.1")))))
+                 (lambda (name)
+                   (nixos-package-from-info
+                    name
+                    (list (cons 'meta meta-ht)
+                          (cons 'outPath
+                                "/nix/store/fmnh7ka0srnsnh7ccykyb0ml548d14hl-htop-3.5.1"))))))
         (nixos-package "htop")
         (should displayed)
         (should (buffer-live-p displayed))
@@ -1116,10 +1145,11 @@ The metacharacters of the template stay as they are."
 
 (defun nixos-test--package-row (name version &optional description)
   "Return a package table row of NAME, VERSION and DESCRIPTION."
-  (let ((data (make-hash-table :test 'equal)))
-    (puthash "version" version data)
-    (puthash "description" (or description "") data)
-    (nixos-browse-packages--row name data)))
+  (nixos-browse-packages--row
+   (nixos-package-create
+    :name name
+    :version version
+    :description (or description ""))))
 
 (ert-deftest nixos-browse-packages-rows ()
   "`nixos-browse-packages--rows' builds the cells and filters by name."
@@ -1669,23 +1699,24 @@ into the matching export while point sits in a table."
       ;; First call: htop, should compute.
       (let ((result (nixos--package-meta "htop")))
         (should result)
-        (should (hash-table-p (alist-get 'meta result)))
-        (should (equal (alist-get 'outPath result) "/nix/store/htop-path"))
+        (should (nixos-package-p result))
+        (should (hash-table-p (nixos-package-meta result)))
+        (should (equal (nixos-package-out-path result) "/nix/store/htop-path"))
         (should (= call-count 1)))
       ;; Second call: htop again, should be cached.
       (let ((result (nixos--package-meta "htop")))
         (should result)
-        (should (equal (alist-get 'outPath result) "/nix/store/htop-path"))
+        (should (equal (nixos-package-out-path result) "/nix/store/htop-path"))
         (should (= call-count 1)))
       ;; Third call: neovim, should compute fresh (different key).
       (let ((result (nixos--package-meta "neovim")))
         (should result)
-        (should (equal (alist-get 'outPath result) "/nix/store/neovim-path"))
+        (should (equal (nixos-package-out-path result) "/nix/store/neovim-path"))
         (should (= call-count 2)))
       ;; Fourth call: neovim cached.
       (let ((result (nixos--package-meta "neovim")))
         (should result)
-        (should (equal (alist-get 'outPath result) "/nix/store/neovim-path"))
+        (should (equal (nixos-package-out-path result) "/nix/store/neovim-path"))
         (should (= call-count 2))))))
 
 
@@ -1819,6 +1850,7 @@ into the matching export while point sits in a table."
 
 (ert-deftest nixos-value-to-string ()
   "`nixos--value-to-string' converts JSON values to strings."
+  (should (null (nixos--value-to-string nil)))
   (should (null (nixos--value-to-string :null)))
   (should (equal (nixos--value-to-string "hi") "hi"))
   (should (equal (nixos--value-to-string 42) "42"))
@@ -1849,7 +1881,7 @@ into the matching export while point sits in a table."
                                       h))))))
       (cl-letf (((symbol-function 'pop-to-buffer)
                  (lambda (buf &optional _action) (setq browse-buf buf) (set-buffer buf))))
-        (nixos--display-package "htop" info)
+        (nixos--display-package (nixos-package-from-info "htop" info))
         (with-current-buffer browse-buf
           (should (string-match-p "ncurses" (buffer-string)))
           (should (string-match-p "/nix/store/ncurses" (buffer-string)))
@@ -1871,7 +1903,7 @@ into the matching export while point sits in a table."
                  (lambda (buf &optional _action)
                    (setq browse-buf buf)
                    (set-buffer buf))))
-        (nixos--display-package "htop" info)
+        (nixos--display-package (nixos-package-from-info "htop" info))
         (with-current-buffer browse-buf
           (goto-char (point-min))
           (should (search-forward "GNU General Public License" nil t))
@@ -1949,11 +1981,9 @@ into the matching export while point sits in a table."
 (ert-deftest nixos-package-position-is-a-typed-path ()
   "The Position field is a list-path with its line and column."
   (let* ((meta (make-hash-table :test 'equal))
-         (details (nixos--package-details
-                   "htop"
+         (details (nixos-test--package-details
                    (list (cons 'meta meta)
-                         (cons 'position "/src/pkg/package.nix:88"))
-                   "/src/pkg/package.nix:88"))
+                         (cons 'position "/src/pkg/package.nix:88"))))
          (position (cdr (assoc "Position" details))))
     (should (list-path-p position))
     (should (equal (list-path-path position) "/src/pkg/package.nix"))
@@ -2021,8 +2051,8 @@ into the matching export while point sits in a table."
   (let ((meta (make-hash-table :test 'equal))
         (browsed nil))
     (puthash "homepage" "https://example.com/x" meta)
-    (let* ((details (nixos--package-details
-                     "htop" (list (cons 'meta meta)) nil))
+    (let* ((details (nixos-test--package-details
+                     (list (cons 'meta meta))))
            (home (cdr (assoc "Homepage" details))))
       (should (eq (type-of home) 'url))
       (cl-letf (((symbol-function 'buffer-url-pretty-print)
@@ -2054,7 +2084,7 @@ Tired is optional, so a stub stands in for `tired-shorten-path'."
                    (set-buffer buf)))
                 ((symbol-function 'tired-shorten-path)
                  (lambda (path) (string-remove-prefix "/nix/store/abc-" path))))
-        (nixos--display-package "htop" info)
+        (nixos--display-package (nixos-package-from-info "htop" info))
         (with-current-buffer browse-buf
           (should (string-match-p "Store path: +htop" (buffer-string)))
           (should (string-match-p "glibc" (buffer-string)))
@@ -2073,7 +2103,7 @@ Tired is optional, so a stub stands in for `tired-shorten-path'."
                  (lambda (buf &optional _action)
                    (setq browse-buf buf)
                    (set-buffer buf))))
-        (nixos--display-package "htop" info)
+        (nixos--display-package (nixos-package-from-info "htop" info))
         (with-current-buffer browse-buf
           (should (string-match-p "Name: +htop\nStore path: "
                                   (buffer-string))))
@@ -2484,7 +2514,9 @@ claims a search."
       (should (gethash "nixosConfigurations.machine" table))
       (should (gethash "templates.minimal" table))
       (let ((leaf (gethash "packages.x86_64-linux.hello" table)))
-        (should (equal (gethash "type" leaf) "derivation")))
+        (should (nixos-flake-node-p leaf))
+        (should (equal (nixos-flake-node-type leaf) "derivation"))
+        (should (equal (nixos-flake-node-name leaf) "hello-2.12")))
       ;; Non-leaf grouping nodes are not leaves.
       (should-not (gethash "packages" table))
       (should-not (gethash "packages.x86_64-linux" table)))))
@@ -2498,7 +2530,8 @@ claims a search."
     (puthash "description" "A greeting program" data)
     (cl-letf (((symbol-function 'pop-to-buffer)
                (lambda (buf &optional _action) (setq displayed buf) (set-buffer buf))))
-      (nixos--display-flake "packages.x86_64-linux.hello" data ".")
+      (nixos--display-flake
+       (nixos--flake-node-from-json "packages.x86_64-linux.hello" data "."))
       (should displayed)
       (should (buffer-live-p displayed))
       (with-current-buffer displayed
@@ -2615,7 +2648,10 @@ claims a search."
   "`nixos--bookmark-jump' detail flake re-displays the cached node."
   (let* ((data (make-hash-table :test 'equal))
          (nixos--flake-cache (let ((tbl (make-hash-table :test 'equal)))
-                               (puthash "apps.x86_64-linux.foo" data tbl)
+                               (puthash "apps.x86_64-linux.foo"
+                                        (nixos--flake-node-from-json
+                                         "apps.x86_64-linux.foo" data)
+                                        tbl)
                                tbl))
          (displayed nil))
     (puthash "type" "app" data)
@@ -2826,7 +2862,10 @@ that names a node carries that node's source."
          (displayed nil))
     (puthash "type" "derivation" node)
     (puthash "description" "A greeting program" node)
-    (puthash "packages.x86_64-linux.hello" node cache)
+    (puthash "packages.x86_64-linux.hello"
+             (nixos--flake-node-from-json
+              "packages.x86_64-linux.hello" node "/tmp/ref")
+             cache)
     (puthash "description" "A demo flake" meta)
     (puthash "type" "github" locked)
     (puthash "owner" "ipetkov" locked)
@@ -2842,7 +2881,8 @@ that names a node carries that node's source."
     (puthash "locks" locks meta)
     (cl-letf (((symbol-function 'pop-to-buffer)
                (lambda (buf &optional _action) (setq displayed buf) (set-buffer buf))))
-      (nixos--display-flake-overview "/tmp/ref" cache meta)
+      (nixos--display-flake-overview
+       (nixos--make-flake-overview "/tmp/ref" cache meta))
       (should displayed)
       (with-current-buffer displayed
         (should (string-match-p "packages.x86_64-linux.hello"
@@ -2874,12 +2914,16 @@ so the refresh must accept them."
          (reverted nil)
          (displayed nil))
     (puthash "type" "derivation" node)
-    (puthash "packages.x86_64-linux.hello" node cache)
+    (puthash "packages.x86_64-linux.hello"
+             (nixos--flake-node-from-json
+              "packages.x86_64-linux.hello" node "/tmp/ref")
+             cache)
     (cl-letf (((symbol-function 'pop-to-buffer)
                (lambda (buf &optional _action) (setq displayed buf) (set-buffer buf)))
               ((symbol-function 'nixos-flake)
                (lambda (&optional ref) (setq reverted ref))))
-      (nixos--display-flake-overview "/tmp/ref" cache nil)
+      (nixos--display-flake-overview
+       (nixos--make-flake-overview "/tmp/ref" cache nil))
       (with-current-buffer displayed
         (should (eq revert-buffer-function #'nixos--flake-overview-refresh))
         (revert-buffer)
@@ -2897,14 +2941,18 @@ plain `face' property.  Each face must also name `font-lock-face'."
          (displayed nil))
     (puthash "type" "derivation" node)
     (puthash "description" "A greeting program" node)
-    (puthash "packages.x86_64-linux.hello" node cache)
+    (puthash "packages.x86_64-linux.hello"
+             (nixos--flake-node-from-json
+              "packages.x86_64-linux.hello" node "/tmp/ref")
+             cache)
     (puthash "lastModified" 1788640836 meta)
     (puthash "description" "A demo flake" meta)
     (cl-letf (((symbol-function 'pop-to-buffer)
                (lambda (buf &optional _action)
                  (setq displayed buf)
                  (set-buffer buf))))
-      (nixos--display-flake-overview "/tmp/ref" cache meta))
+      (nixos--display-flake-overview
+       (nixos--make-flake-overview "/tmp/ref" cache meta)))
     (unwind-protect
         (with-current-buffer displayed
           (should font-lock-defaults)
@@ -2929,10 +2977,8 @@ plain `face' property.  Each face must also name `font-lock-face'."
         (opened nil))
     (puthash "name" "ncurses" dep)
     (puthash "storePath" "/nix/store/ncurses" dep)
-    (let* ((details (nixos--package-details
-                     "htop"
-                     (list (cons 'buildInputs (vector dep)))
-                     nil))
+    (let* ((details (nixos-test--package-details
+                     (list (cons 'buildInputs (vector dep)))))
            (entry (car (cdr (assoc "Build Inputs" details))))
            (key (car entry))
            (link (get-text-property 0 'list-value key)))
@@ -2950,7 +2996,10 @@ plain `face' property.  Each face must also name `font-lock-face'."
         (opened nil))
     (puthash "type" "derivation" node)
     (puthash "description" "A greeting program" node)
-    (puthash "packages.x86_64-linux.hello" node cache)
+    (puthash "packages.x86_64-linux.hello"
+             (nixos--flake-node-from-json
+              "packages.x86_64-linux.hello" node ".")
+             cache)
     (let* ((entry (car (nixos--flake-output-details cache ".")))
            (key (car entry))
            (value (cdr entry)))
@@ -2959,8 +3008,9 @@ plain `face' property.  Each face must also name `font-lock-face'."
       (should (string-match-p "A greeting program"
                               (list-value-text value)))
       (cl-letf (((symbol-function 'nixos--display-flake)
-                 (lambda (name node ref)
-                   (setq opened (list name node ref)))))
+                 (lambda (node &optional ref)
+                   (setq opened (list (nixos-flake-node-path node)
+                                      node ref)))))
         (list-value-visit (get-text-property 0 'list-value key)))
       (should (equal (car opened) "packages.x86_64-linux.hello"))
       (should (equal (nth 2 opened) ".")))))
@@ -2973,10 +3023,8 @@ plain `face' property.  Each face must also name `font-lock-face'."
     (puthash "storePath" "/nix/store/aaa-dup" first)
     (puthash "name" "dup" second)
     (puthash "storePath" "/nix/store/bbb-dup" second)
-    (let* ((details (nixos--package-details
-                     "htop"
-                     (list (cons 'buildInputs (vector first second)))
-                     nil))
+    (let* ((details (nixos-test--package-details
+                     (list (cons 'buildInputs (vector first second)))))
            (inputs (cdr (assoc "Build Inputs" details))))
       (should (= (length inputs) 2))
       (should-not (equal (car (car inputs)) (car (cadr inputs))))

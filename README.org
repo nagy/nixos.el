@@ -69,6 +69,15 @@ counts its entries, and the input tree and output list of a flake render
 as nested sections and items.  A refresh keeps the folded sections and
 the line of point.
 
+* Data model
+
+The package keeps options, packages and flake outputs as the
+=nixos-option=, =nixos-package=, =nixos-flake-node= and
+=nixos-flake-overview= structs.  The constructors
+=nixos-option-from-json=, =nixos-package-from-info= and
+=nixos-package-from-search= parse the raw data, and =nixos-detail-map=
+returns the detail map that a =list-detail-mode= buffer prints.
+
 * Short display
 
 The buffers shorten a long path and a long URL.  Both shortenings are

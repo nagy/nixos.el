@@ -43,19 +43,30 @@ live in `README.org`.
 
 ## Architecture
 
-A command fills a cache, a display function stores the origin fields in
-`nixos--browse-` locals, installs a `nixos-detail-row` with the data, and
-renders its `list-row-details` map through `list-detail-render`.
+A command fills a cache of domain objects, a display function stores the
+origin fields in `nixos--browse-` locals, installs a `nixos-detail-row`
+with the object, and renders its `list-row-details` map through
+`list-detail-render`.
+
+### Data model
+
+`nixos-option`, `nixos-package`, `nixos-flake-node` and
+`nixos-flake-overview` are the central objects.  Constructors such as
+`nixos-option-from-json`, `nixos-package-from-info` and
+`nixos-package-from-search` normalize the raw JSON or alist once at the
+boundary.  Caches hold these objects; display, tables, annotations,
+eldoc and bookmarks read their slots.  `nixos-input` is one build input
+of a package.  Do not reintroduce parallel raw shapes in a renderer.
 
 ### Detail buffers
 
 `nixos-browse-mode` derives from `list-detail-mode`.  A `nixos-detail-row`
-carries `type`, `name`, `data`, `source`, `position` and `ref`; its
-`list-row-details` method returns the ordered map of its kind.  The
-builders (`nixos--option-details`, `nixos--package-details`,
-`nixos--flake-details` and `nixos--flake-overview-details`) hold the
-fields.  There are no section-hook defcustoms: a section is a container
-map value, a field is a scalar, and a nil item value prints its key alone.
+carries one `object`; its `list-row-details` method calls the
+`nixos-detail-map` generic.  The builders (`nixos--option-details`,
+`nixos--package-details`, `nixos--flake-details` and
+`nixos--flake-overview-details`) hold the fields.  There are no
+section-hook defcustoms: a section is a container map value, a field is
+a scalar, and a nil item value prints its key alone.
 
 Use the list-mode typed values: `url` for URLs and forge references,
 `list-path` for store paths, source positions and flake source paths,

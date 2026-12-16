@@ -222,18 +222,153 @@ the commit object name of a Magit log line."
   :group 'nixos)
 
 
+;;; Data model
+
+(defun nixos--json-field (table key)
+  "Return the value that TABLE holds for KEY, or nil for JSON null."
+  (declare (pure t) (side-effect-free t))
+  (and (hash-table-p table)
+       (let ((value (gethash key table)))
+         (and (not (eq value :null)) value))))
+
+(defun nixos--json-list (value)
+  "Return JSON VALUE as a list, or nil when it is no list."
+  (declare (pure t) (side-effect-free t))
+  (cond ((vectorp value) (append value nil))
+        ((consp value) value)
+        (t nil)))
+
+(cl-defstruct (nixos-option (:constructor nixos-option-create))
+  "A NixOS option.
+NAME is the dotted option path.  TYPE, DEFAULT, EXAMPLE and
+DECLARATIONS hold the values from the option JSON, with JSON null
+as nil.  DESCRIPTION is the option description, or nil."
+  name type default description example declarations)
+
+(defun nixos-option-from-json (name data)
+  "Return a `nixos-option' for NAME from parsed JSON hash DATA."
+  (nixos-option-create
+   :name name
+   :type (nixos--json-field data "type")
+   :default (nixos--json-field data "default")
+   :description (nixos--json-field data "description")
+   :example (nixos--json-field data "example")
+   :declarations (nixos--json-list
+                  (nixos--json-field data "declarations"))))
+
+(cl-defstruct (nixos-input (:constructor nixos-input-create))
+  "A build input of a Nix package.
+NAME is the input package name, or nil.  STORE-PATH is the store
+path of the input, or nil when it has none."
+  name store-path)
+
+(defun nixos--parse-inputs (deps)
+  "Return a list of `nixos-input' for dependency vector DEPS."
+  (when (and (vectorp deps) (> (length deps) 0))
+    (mapcar (lambda (dep)
+              (nixos-input-create
+               :name (and (hash-table-p dep) (gethash "name" dep))
+               :store-path (and (hash-table-p dep)
+                                (gethash "storePath" dep))))
+            (append deps nil))))
+
+(defun nixos--parse-maintainers (meta)
+  "Return the maintainer names held in metadata META, or nil."
+  (let ((maintainers (nixos--json-field meta "maintainers")))
+    (when maintainers
+      (delq nil
+            (mapcar (lambda (entry)
+                      (when (hash-table-p entry)
+                        (or (gethash "name" entry) "")))
+                    (nixos--json-list maintainers))))))
+
+(cl-defstruct (nixos-package (:constructor nixos-package-create))
+  "A Nix package from any source.
+NAME is the display name and PNAME the source package name.  VERSION,
+DESCRIPTION, HOMEPAGE, REPOSITORY and LICENSE hold package metadata.
+MAINTAINERS is a list of maintainer names.  OUT-PATH is the store
+path, and POSITION the source position string.  INPUTS and
+NATIVE-INPUTS are lists of `nixos-input'.  SOURCE is nil,
+(local . DIR) or (url . URL).  META is the raw metadata hash table."
+  name pname version description homepage repository license
+  maintainers out-path position inputs native-inputs source meta)
+
+(defun nixos--make-package (name info meta pname source)
+  "Return a `nixos-package' for NAME.
+INFO is a package info alist, META its metadata hash table, PNAME
+the source package name and SOURCE the package origin."
+  (let ((version (and (hash-table-p meta)
+                      (or (gethash "version" meta)
+                          (alist-get 'version info)
+                          ""))))
+    (nixos-package-create
+     :name name
+     :pname pname
+     :version version
+     :description (nixos--json-field meta "description")
+     :homepage (nixos--json-field meta "homepage")
+     :repository (alist-get 'repository info)
+     :license (and (hash-table-p meta) (gethash "license" meta))
+     :maintainers (nixos--parse-maintainers meta)
+     :out-path (alist-get 'outPath info)
+     :position (alist-get 'position info)
+     :inputs (nixos--parse-inputs (alist-get 'buildInputs info))
+     :native-inputs (nixos--parse-inputs
+                     (alist-get 'nativeBuildInputs info))
+     :source source
+     :meta meta)))
+
+(defun nixos-package-from-info (name info &optional source)
+  "Return a `nixos-package' for NAME from package info alist INFO.
+SOURCE is the package origin as understood by
+`nixos--browse-source'."
+  (let ((meta (alist-get 'meta info)))
+    (nixos--make-package name info meta (alist-get 'pname info) source)))
+
+(defun nixos-package-from-search (name data)
+  "Return a `nixos-package' for NAME from search JSON hash DATA."
+  (nixos--make-package name nil data (nixos--json-field data "pname") nil))
+
+(defun nixos--package-summary (package)
+  "Return the summary line of PACKAGE, or nil when PACKAGE is nil."
+  (and package
+       (or (nixos-package-description package)
+           (nixos-package-pname package)
+           "")))
+
+(cl-defstruct (nixos-flake-node (:constructor nixos-flake-node-create))
+  "One leaf output of a Nix flake.
+PATH is the full dotted output path.  TYPE is the flake show node
+type.  NAME is the derivation or configuration name, or nil.
+DESCRIPTION is the node description, or nil.  REF is the flake
+reference that the node came from, or nil."
+  path type name description ref)
+
+(defun nixos--flake-node-from-json (path data &optional ref)
+  "Return a `nixos-flake-node' for PATH from leaf hash DATA.
+REF is the flake reference the leaf came from."
+  (nixos-flake-node-create
+   :path path
+   :type (nixos--json-field data "type")
+   :name (nixos--json-field data "name")
+   :description (nixos--json-field data "description")
+   :ref ref))
+
+(cl-defstruct (nixos-flake-overview (:constructor nixos-flake-overview-create))
+  "A whole-flake overview.
+REF is the flake reference.  CACHE maps output paths to
+`nixos-flake-node' objects.  META is the raw flake metadata hash
+table, or nil.  INPUTS is the lock input tree, or nil."
+  ref cache meta inputs)
+
+
 ;;; Cache
 
 (defvar nixos--options-cache nil
-  "Cached hash table of NixOS options.
-Keys are dotted option paths; values are alists with keys like
-description, type, default, etc.")
+  "Cached hash table of `nixos-option' objects keyed by name.")
 
 (defvar nixos--packages-cache nil
-  "Cached hash table of Nix packages.
-Keys are full attribute paths (e.g.
-\"legacyPackages.x86_64-linux.htop\"); values are alists with
-keys like pname, version, description, etc.")
+  "Cached hash table of `nixos-package' objects keyed by name.")
 
 (defvar nixos--packages-keys nil
   "Cached list of short package names (prefix stripped).")
@@ -246,8 +381,7 @@ correct on every Nix platform.  Nil until the package data is loaded.")
 
 (defvar nixos--package-meta-cache nil
   "Hash table memoizing `nixos--package-meta' results.
-Keys are package names, values are alists with keys `meta',
-`outPath', `version', `buildInputs' and `nativeBuildInputs'.
+Keys are package names, values are `nixos-package' objects.
 Memoized because nix store paths are immutable — the metadata
 for a given package name never changes.")
 
@@ -257,24 +391,32 @@ Set by `nixos--ensure-nixpkgs-root' via nix-instantiate.
 Since store paths are immutable, this cache never expires.")
 
 (defvar nixos--flake-cache nil
-  "Cached hash table of flake leaves from `nixos-flake'.
+  "Cached hash table of `nixos-flake-node' objects from `nixos-flake'.
 Keys are full dotted output paths (e.g.
-\"packages.x86_64-linux.hello\"); values are the leaf hash tables
-from `nix flake show --json'.")
+\"packages.x86_64-linux.hello\").")
 
 (defvar nixos--flake-ref nil
   "The flake reference currently loaded into `nixos--flake-cache'.")
 
 (defun nixos--options-load ()
   "Load NixOS options from `nixos-options-json-file' into cache.
-Returns the cached hash table."
+Returns the cached hash table of `nixos-option' objects."
   (unless nixos--options-cache
-    (if (file-readable-p nixos-options-json-file)
-        (with-temp-buffer
-          (insert-file-contents nixos-options-json-file)
-          (goto-char (point-min))
-          (setq nixos--options-cache (json-parse-buffer)))
-      (setq nixos--options-cache (make-hash-table :test 'equal))))
+    (setq nixos--options-cache
+          (if (file-readable-p nixos-options-json-file)
+              (with-temp-buffer
+                (insert-file-contents nixos-options-json-file)
+                (goto-char (point-min))
+                (let ((raw (json-parse-buffer))
+                      (table (make-hash-table :test 'equal)))
+                  (when (hash-table-p raw)
+                    (maphash (lambda (name data)
+                               (puthash name
+                                        (nixos-option-from-json name data)
+                                        table))
+                             raw))
+                  table))
+            (make-hash-table :test 'equal))))
   nixos--options-cache)
 
 (defconst nixos--package-output-re
@@ -286,14 +428,14 @@ and, for a flake whose packages live in `packages', like
 
 (defun nixos--packages-load ()
   "Load Nix packages from `nixos-search-json-file' into cache.
-Returns the cached hash table."
+Returns the cached hash table of `nixos-package' objects."
   (unless nixos--packages-cache
     (if (file-readable-p nixos-search-json-file)
-        (let ((table (with-temp-buffer
-                       (insert-file-contents nixos-search-json-file)
-                       (goto-char (point-min))
-                       (json-parse-buffer))))
-          (let* ((keys (hash-table-keys table))
+        (let ((raw (with-temp-buffer
+                     (insert-file-contents nixos-search-json-file)
+                     (goto-char (point-min))
+                     (json-parse-buffer))))
+          (let* ((keys (and (hash-table-p raw) (hash-table-keys raw)))
                  ;; Derive the prefix from the first key that carries
                  ;; an output prefix, and strip each key by its own
                  ;; match, so a JSON that mixes `legacyPackages' and
@@ -308,16 +450,20 @@ Returns the cached hash table."
                                                     (substring key 0 (match-end 0))))
                                                 keys)))
                                     #'string<))
-                            "")))
+                            ""))
+                 (packages (make-hash-table :test 'equal)))
+            (dolist (key keys)
+              (let ((name (if (string-match nixos--package-output-re key)
+                              (substring key (match-end 0))
+                            key)))
+                (puthash name
+                         (nixos-package-from-search
+                          name (gethash key raw))
+                         packages)))
             (setq nixos--package-key-prefix prefix
-                  nixos--packages-cache table
+                  nixos--packages-cache packages
                   nixos--packages-keys
-                  (sort (mapcar (lambda (key)
-                                  (if (string-match nixos--package-output-re key)
-                                      (substring key (match-end 0))
-                                    key))
-                                keys)
-                        #'string<))))
+                  (sort (hash-table-keys packages) #'string<))))
       (setq nixos--packages-cache (make-hash-table :test 'equal)
             nixos--packages-keys nil
             nixos--package-key-prefix "")))
@@ -375,13 +521,6 @@ upgrade), the Emacs session is restarted anyway."
 
 ;;; Helpers
 
-(defun nixos--slurp-description (inner)
-  "Extract a one-line description string from INNER (a hash table)."
-  (declare (pure t) (side-effect-free t))
-  (let ((desc (and (hash-table-p inner) (gethash "description" inner)))
-        (pname (and (hash-table-p inner) (gethash "pname" inner))))
-    (or desc pname "")))
-
 (defun nixos--trim-description (desc)
   "Collapse newlines in DESC and truncate to `nixos-annotation-width' columns."
   (when (and desc (not (string-empty-p desc)))
@@ -425,19 +564,20 @@ open the whole table under a buffer name that claims a search."
 
 (defun nixos--option-annotate (candidate)
   "Return the completion annotation for NixOS option CANDIDATE."
-  (nixos--annotate
-   (nixos--slurp-description
-    (gethash candidate (nixos--options-load)))))
+  (let ((option (gethash candidate (nixos--options-load))))
+    (nixos--annotate (and option (nixos-option-description option)))))
 
 
 ;;; Packages
 
+(defun nixos--package-from-cache (name)
+  "Return the cached `nixos-package' named NAME, or nil."
+  (gethash name (nixos--packages-load)))
+
 (defun nixos--package-annotate (candidate)
   "Return the completion annotation for Nix package CANDIDATE."
-  (let ((full-key (concat nixos--package-key-prefix candidate)))
-    (nixos--annotate
-     (nixos--slurp-description
-      (gethash full-key (nixos--packages-load))))))
+  (nixos--annotate
+   (nixos--package-summary (nixos--package-from-cache candidate))))
 
 
 ;;; Browse Major Mode
@@ -523,40 +663,23 @@ POSITION is the package's `meta.position' string, if any."
 
 ;;; Detail rows and maps
 
+(cl-defgeneric nixos-detail-map (object)
+  "Return the detail map of OBJECT.")
+
+(cl-defmethod nixos-detail-map ((object t))
+  "Signal that OBJECT has no detail map."
+  (user-error "No detail map for %S" (type-of object)))
+
 (cl-defstruct (nixos-detail-row (:include list-row)
                                 (:constructor nixos-detail-row-create))
   "Row that supplies the detail map of one nixos detail buffer.
-TYPE is `option', `package', `flake' or `flake-overview'.  NAME
-is the option, package or flake path name, or the flake reference
-for an overview.  DATA is the option hash table, the package info
-alist, the flake leaf hash table, or the overview plist of `:ref',
-`:cache', `:meta' and `:inputs'.  SOURCE, POSITION and REF hold
-the origin fields of the browse locals."
-  type name data source position ref)
+OBJECT is the `nixos-option', `nixos-package', `nixos-flake-node' or
+`nixos-flake-overview' that the buffer shows."
+  object)
 
 (cl-defmethod list-row-details ((row nixos-detail-row))
   "Return the detail map of ROW."
-  (pcase (nixos-detail-row-type row)
-    ('option
-     (nixos--option-details (nixos-detail-row-name row)
-                            (nixos-detail-row-data row)))
-    ('package
-     (nixos--package-details (nixos-detail-row-name row)
-                             (nixos-detail-row-data row)
-                             (nixos-detail-row-position row)))
-    ('flake
-     (nixos--flake-details (nixos-detail-row-name row)
-                           (nixos-detail-row-data row)
-                           (nixos-detail-row-ref row)))
-    ('flake-overview
-     (let ((data (nixos-detail-row-data row)))
-       (nixos--flake-overview-details
-        (plist-get data :ref)
-        (plist-get data :cache)
-        (plist-get data :meta)
-        (plist-get data :inputs))))
-    (_ (user-error "Unknown detail row type %S"
-                   (nixos-detail-row-type row)))))
+  (nixos-detail-map (nixos-detail-row-object row)))
 
 (defun nixos--propertize (string face)
   "Return STRING painted with FACE under both face properties.
@@ -654,25 +777,26 @@ POSITION is a `FILE:LINE[:COLUMN]' string from `meta.position'."
                           :column (nth 2 parts))
       (list-path-create :path position))))
 
-(defun nixos--option-details (name data)
-  "Return the detail map of option NAME with DATA."
+(defun nixos--option-details (option)
+  "Return the detail map of OPTION."
   (append
-   (list (cons "Name" (list-cell name 'nixos-package-name))
-         (cons "Type" (or (gethash "type" data) ""))
-         (cons "Default" (nixos--value-to-string (gethash "default" data))))
-   (when-let* ((desc (gethash "description" data))
-               ((not (eq desc :null))))
+   (list (cons "Name" (list-cell (nixos-option-name option)
+                                  'nixos-package-name))
+         (cons "Type" (or (nixos-option-type option) ""))
+         (cons "Default"
+               (nixos--value-to-string (nixos-option-default option))))
+   (when-let* ((desc (nixos-option-description option)))
      (list (cons "Description" (list-cell desc 'nixos-description))))
    (list (cons "Example"
-               (nixos--value-to-string (gethash "example" data))))
-   (let ((decls (gethash "declarations" data)))
-     (when (and decls (not (eq decls :null)))
-       (let ((items (mapcar (lambda (decl) (cons decl nil))
-                            (if (vectorp decls)
-                                (append decls nil)
-                              decls))))
-         (when items
-           (list (cons "Declared by" items))))))))
+               (nixos--value-to-string (nixos-option-example option))))
+   (when-let* ((decls (nixos-option-declarations option)))
+     (let ((items (mapcar (lambda (decl) (cons decl nil)) decls)))
+       (when items
+         (list (cons "Declared by" items)))))))
+
+(cl-defmethod nixos-detail-map ((option nixos-option))
+  "Return the detail map of OPTION."
+  (nixos--option-details option))
 
 (defun nixos--license-string (license)
   "Return the display string of LICENSE from the metadata of a package."
@@ -682,17 +806,18 @@ POSITION is a `FILE:LINE[:COLUMN]' string from `meta.position'."
         ((stringp license) license)
         (t (nixos--value-to-string license))))
 
-(defun nixos--build-input-details (deps)
-  "Return the detail section map of build input vector DEPS.
-Duplicate input names get a numbered suffix, because a detail map
-resolves a key to one value and the key must stay unique."
-  (when (and (vectorp deps) (> (length deps) 0))
+(defun nixos--build-input-details (inputs)
+  "Return the detail section map of build INPUTS.
+INPUTS is a list of `nixos-input'.  Duplicate input names get a
+numbered suffix, because a detail map resolves a key to one value
+and the key must stay unique."
+  (when inputs
     (let ((counts (make-hash-table :test #'equal))
           (used (make-hash-table :test #'equal)))
       (mapcar
-       (lambda (dep)
-         (let* ((name (gethash "name" dep))
-                (store (gethash "storePath" dep))
+       (lambda (input)
+         (let* ((name (nixos-input-name input))
+                (store (nixos-input-store-path input))
                 (base (or name "???"))
                 (count (1+ (gethash base counts 0)))
                 (label (if (= count 1) base (format "%s (%d)" base count))))
@@ -708,73 +833,69 @@ resolves a key to one value and the key must stay unique."
                       (format "Browse package: %s" name))
                      (and store (list-path-create :path store)))
              (cons label nil))))
-       (append deps nil)))))
+       inputs))))
 
-(defun nixos--package-details (name info position)
-  "Return the detail map of package NAME with INFO and POSITION."
-  (let* ((meta (alist-get 'meta info))
-         (out-path (alist-get 'outPath info))
-         (version (alist-get 'version info))
-         (repo (alist-get 'repository info))
-         (details (list (cons "Name" (list-cell name 'nixos-package-name)))))
+(defun nixos--package-details (package)
+  "Return the detail map of PACKAGE."
+  (let* ((meta (nixos-package-meta package))
+         (out-path (nixos-package-out-path package))
+         (version (nixos-package-version package))
+         (repo (nixos-package-repository package))
+         (details (list (cons "Name"
+                              (list-cell (nixos-package-name package)
+                                         'nixos-package-name)))))
     (cl-flet ((add (label value)
                 (push (cons label value) details)))
       (when out-path
         (add "Store path" (list-path-create :path out-path)))
       (when meta
-        (let ((desc (gethash "description" meta)))
-          (when (and desc (not (eq desc :null)))
-            (add "Description" (list-cell desc 'nixos-description))))
+        (when-let* ((desc (nixos-package-description package)))
+          (add "Description" (list-cell desc 'nixos-description)))
         (add "Version"
-             (list-cell (or (gethash "version" meta) version "")
-                        'nixos-version))
-        (let ((homepage (gethash "homepage" meta)))
-          (when (and homepage (not (eq homepage :null)))
-            (add "Homepage" (nixos--url-value homepage))))
+             (list-cell (or version "") 'nixos-version))
+        (when-let* ((homepage (nixos-package-homepage package)))
+          (add "Homepage" (nixos--url-value homepage)))
         (when (and repo (stringp repo) (not (string-empty-p repo)))
           (add "Repository" (nixos--url-value repo)))
-        (when-let* ((pos (nixos--position-value position)))
+        (when-let* ((pos (nixos--position-value
+                          (nixos-package-position package))))
           (add "Position" pos))
-        (let ((license (gethash "license" meta)))
-          (when license
-            (add "License"
-                 (list-cell (or (nixos--license-string license) "")
-                            'nixos-license)))))
-      (let ((maintainers (and meta (gethash "maintainers" meta))))
-        (when (and maintainers (not (eq maintainers :null)))
-          (let ((items (delq nil
-                             (mapcar (lambda (m)
-                                       (when (hash-table-p m)
-                                         (cons (or (gethash "name" m) "")
-                                               nil)))
-                                     (if (vectorp maintainers)
-                                         (append maintainers nil)
-                                       maintainers)))))
-            (when items
-              (add "Maintainers" items)))))
+        (when-let* ((license (nixos-package-license package)))
+          (add "License"
+               (list-cell (or (nixos--license-string license) "")
+                          'nixos-license))))
+      (when-let* ((maintainers (nixos-package-maintainers package)))
+        (add "Maintainers"
+             (mapcar (lambda (name) (cons name nil)) maintainers)))
       (when-let* ((inputs (nixos--build-input-details
-                           (alist-get 'buildInputs info))))
+                           (nixos-package-inputs package))))
         (add "Build Inputs" inputs))
       (when-let* ((inputs (nixos--build-input-details
-                           (alist-get 'nativeBuildInputs info))))
+                           (nixos-package-native-inputs package))))
         (add "Native Build Inputs" inputs)))
     (nreverse details)))
 
-(defun nixos--flake-details (name data ref)
-  "Return the detail map of flake node NAME with DATA and REF."
+(cl-defmethod nixos-detail-map ((package nixos-package))
+  "Return the detail map of PACKAGE."
+  (nixos--package-details package))
+
+(defun nixos--flake-details (node)
+  "Return the detail map of flake NODE."
   (append
-   (when-let* ((type (gethash "type" data)))
+   (when-let* ((type (nixos-flake-node-type node)))
      (list (cons "Type" type)))
-   (list (cons "Path" name))
-   (when-let* ((node-name (gethash "name" data))
-               ((not (eq node-name :null))))
+   (list (cons "Path" (nixos-flake-node-path node)))
+   (when-let* ((node-name (nixos-flake-node-name node)))
      (list (cons "Name" node-name)))
-   (when-let* ((desc (gethash "description" data))
-               ((not (eq desc :null)))
+   (when-let* ((desc (nixos-flake-node-description node))
                ((not (string-empty-p desc))))
      (list (cons "Description" (list-cell desc 'nixos-description))))
-   (when ref
+   (when-let* ((ref (nixos-flake-node-ref node)))
      (list (cons "Flake" (nixos--reference-value ref))))))
+
+(cl-defmethod nixos-detail-map ((node nixos-flake-node))
+  "Return the detail map of flake NODE."
+  (nixos--flake-details node))
 
 (defun nixos--flake-metadata-details (meta)
   "Return the detail map fields from flake metadata META.
@@ -881,6 +1002,14 @@ input follows."
               (nixos--flake-input-tree (gethash "nodes" locks)
                                        (gethash "root" locks))))))
 
+(defun nixos--make-flake-overview (ref cache &optional meta)
+  "Return a `nixos-flake-overview' for REF from CACHE and META."
+  (nixos-flake-overview-create
+   :ref ref
+   :cache cache
+   :meta meta
+   :inputs (nixos--flake-inputs meta)))
+
 (defun nixos--flake-input-details (nodes &optional depth)
   "Return the detail map tree of flake input NODES at DEPTH.
 Each key carries one `nixos--flake-input-indent' per level, because
@@ -911,16 +1040,18 @@ top-level input items stay flush."
                           0
                           (mapcar (lambda (name)
                                     (let ((node (gethash name cache)))
-                                      (if-let* ((type (gethash "type" node)))
+                                      (if-let* ((type (nixos-flake-node-type
+                                                       node)))
                                           (string-width type)
                                         0)))
                                   names))))
     (mapcar
      (lambda (name)
        (let* ((node (gethash name cache))
-              (type (gethash "type" node))
-              (desc (nixos--trim-description (nixos--slurp-description node)))
-              (action (lambda () (nixos--display-flake name node ref)))
+              (type (nixos-flake-node-type node))
+              (desc (nixos--trim-description
+                     (nixos-flake-node-description node)))
+              (action (lambda () (nixos--display-flake node ref)))
               (help (format "View output: %s" name))
               (value (cond
                       ((and type desc)
@@ -939,19 +1070,25 @@ top-level input items stay flush."
                                       :help help)))))
      names)))
 
-(defun nixos--flake-overview-details (ref cache meta inputs)
-  "Return the detail map of a flake overview for REF.
-CACHE holds the outputs, META the flake metadata and INPUTS the
-input tree."
-  (append
-   (list (cons "Flake" (nixos--reference-value ref)))
-   (nixos--flake-metadata-details meta)
-   (when-let* ((input-details (nixos--flake-input-details inputs)))
-     (list (cons "Inputs" input-details)))
-   (when-let* ((outputs (and (hash-table-p cache)
-                             (> (hash-table-count cache) 0)
-                             (nixos--flake-output-details cache ref))))
-     (list (cons "Outputs" outputs)))))
+(defun nixos--flake-overview-details (overview)
+  "Return the detail map of flake OVERVIEW."
+  (let ((ref (nixos-flake-overview-ref overview))
+        (cache (nixos-flake-overview-cache overview))
+        (meta (nixos-flake-overview-meta overview))
+        (inputs (nixos-flake-overview-inputs overview)))
+    (append
+     (list (cons "Flake" (nixos--reference-value ref)))
+     (nixos--flake-metadata-details meta)
+     (when-let* ((input-details (nixos--flake-input-details inputs)))
+       (list (cons "Inputs" input-details)))
+     (when-let* ((outputs (and (hash-table-p cache)
+                               (> (hash-table-count cache) 0)
+                               (nixos--flake-output-details cache ref))))
+       (list (cons "Outputs" outputs))))))
+
+(cl-defmethod nixos-detail-map ((overview nixos-flake-overview))
+  "Return the detail map of OVERVIEW."
+  (nixos--flake-overview-details overview))
 
 (defun nixos--browse-imenu-index ()
   "Return an imenu index of the top-level fields and sections."
@@ -1020,6 +1157,7 @@ This shows requisites, references, derivers, etc."
 (defun nixos--value-to-string (value)
   "Convert a parsed JSON VALUE to a human-readable string."
   (cond
+   ((null value) nil)
    ((eq value :null) nil)
    ((stringp value) value)
    ((numberp value) (number-to-string value))
@@ -1065,11 +1203,10 @@ refresh itself only fetches the data again."
                 (let ((default-directory dir))
                   (nixos-package-local)))
                (_ (nixos-package nixos--browse-name))))
-    (flake (let ((data (and nixos--flake-cache
-                            (gethash nixos--browse-name nixos--flake-cache))))
-             (if data
-                 (nixos--display-flake
-                  nixos--browse-name data nixos--browse-flake-ref)
+    (flake (let ((node (and nixos--flake-cache
+                           (gethash nixos--browse-name nixos--flake-cache))))
+             (if node
+                 (nixos--display-flake node nixos--browse-flake-ref)
                (user-error "Flake node `%s' no longer cached"
                            nixos--browse-name))))
     (t (user-error "Unknown browse type %s" nixos--browse-type))))
@@ -1086,10 +1223,11 @@ the folds of a reader."
   (setq-local list-detail-row row)
   (list-detail-render))
 
-(defun nixos--display-option (name data)
-  "Create a formatted detail buffer for NixOS option NAME with DATA."
-  (let ((buf (get-buffer-create (format "*nixos-option %s*" name)))
-        (key (list 'option name data)))
+(defun nixos--display-option (option)
+  "Create a formatted detail buffer for OPTION."
+  (let* ((name (nixos-option-name option))
+         (buf (get-buffer-create (format "*nixos-option %s*" name)))
+         (key (list 'option option)))
     (with-current-buffer buf
       (nixos--unless-rendered key
         (nixos--ensure-browse-mode)
@@ -1097,40 +1235,28 @@ the folds of a reader."
         (nixos--install-detail-row
          (nixos-detail-row-create
           :key (list 'option name)
-          :type 'option
-          :name name
-          :data data))
+          :object option))
         ;; Point default-directory at the nixpkgs root so
         ;; embark-dwim / find-file-at-point can resolve relative
         ;; declaration paths like "nixos/modules/programs/htop.nix".
-        (when-let* ((decls (gethash "declarations" data))
-                    ((vectorp decls))
-                    ((> (length decls) 0))
-                    (first (aref decls 0))
+        (when-let* ((first (car (nixos-option-declarations option)))
                     (root (nixos--ensure-nixpkgs-root))
                     (full (expand-file-name first root))
                     ((file-exists-p full)))
           (setq default-directory root))))
     (pop-to-buffer buf nixos-display-buffer-action)))
 
-(defun nixos--display-package (name info &optional source)
-  "Create a formatted detail buffer for Nix package NAME with INFO.
-INFO is an alist from `nixos--package-meta'.  Its `meta' key holds
-a hash table of package metadata, `outPath' a string store path,
-`version' a string, `buildInputs' and `nativeBuildInputs' vectors
-of dep attrsets with `name' and `storePath' keys, `pname' a string,
-and `repository' a URL string.
-
-SOURCE is the package origin as understood by
-`nixos--browse-source': nil for a nixpkgs package, (local . DIR)
-or (url . URL) otherwise.  When SOURCE is non-nil, the renderer
-does not point `default-directory' at the store path, because the
-buffer is for a local project or a remote tarball and not an
-installed Nix package."
-  (let ((buf (get-buffer-create (format "*nixos-package %s*" name)))
-        (key (list 'package name info source))
-        (out-path (alist-get 'outPath info))
-        (position (alist-get 'position info)))
+(defun nixos--display-package (package)
+  "Create a formatted detail buffer for PACKAGE.
+A non-nil origin of PACKAGE keeps the renderer from pointing
+`default-directory' at the store path, because the buffer is for a
+local project or a remote tarball and not an installed Nix package."
+  (let* ((name (nixos-package-name package))
+         (source (nixos-package-source package))
+         (out-path (nixos-package-out-path package))
+         (position (nixos-package-position package))
+         (buf (get-buffer-create (format "*nixos-package %s*" name)))
+         (key (list 'package package)))
     (with-current-buffer buf
       (nixos--unless-rendered key
         (nixos--ensure-browse-mode)
@@ -1140,11 +1266,7 @@ installed Nix package."
         (nixos--install-detail-row
          (nixos-detail-row-create
           :key (list 'package name)
-          :type 'package
-          :name name
-          :data info
-          :source source
-          :position position))))
+          :object package))))
     (pop-to-buffer buf nixos-display-buffer-action)))
 
 
@@ -1158,26 +1280,18 @@ installed Nix package."
 
 (defun nixos--display-option-named (name)
   "Display the NixOS option NAME or signal a `user-error'."
-  (let ((data (gethash name (nixos--options-load))))
-    (if data
-        (nixos--display-option name data)
+  (let ((option (gethash name (nixos--options-load))))
+    (if option
+        (nixos--display-option option)
       (user-error "Option `%s' not found" name))))
 
 (defun nixos--display-package-named (name)
   "Display the Nix package NAME or signal a `user-error'."
-  (let ((info (nixos--package-meta name)))
-    (if info
-        (nixos--display-package name info)
-      ;; Fall back to the search JSON data.  The load runs first,
-      ;; because it is what derives `nixos--package-key-prefix'.
-      (let* ((items (nixos--packages-load))
-             (full-key (concat nixos--package-key-prefix name))
-             (data (gethash full-key items)))
-        (if data
-            (nixos--display-package
-             name
-             (list (cons 'meta data)))
-          (user-error "Package `%s' not found" name))))))
+  (if-let* ((package (nixos--package-meta name)))
+      (nixos--display-package package)
+    (if-let* ((package (nixos--package-from-cache name)))
+        (nixos--display-package package)
+      (user-error "Package `%s' not found" name))))
 
 (defun nixos--option-collection ()
   "Return the `list-collection' of NixOS options."
@@ -1212,29 +1326,40 @@ installed Nix package."
 
 ;;; Flakes
 
-(defun nixos--display-flake (name data &optional ref)
-  "Create a formatted detail buffer for flake node NAME with DATA.
-DATA is the leaf hash table from `nix flake show --json'.  REF is
-the flake reference the leaf came from, if known.
+(defun nixos--flake-node-with-ref (node ref)
+  "Return NODE with its flake reference set to REF."
+  (if (equal ref (nixos-flake-node-ref node))
+      node
+    (nixos-flake-node-create
+     :path (nixos-flake-node-path node)
+     :type (nixos-flake-node-type node)
+     :name (nixos-flake-node-name node)
+     :description (nixos-flake-node-description node)
+     :ref ref)))
+
+(defun nixos--display-flake (node &optional ref)
+  "Create a formatted detail buffer for flake NODE.
+REF overrides the flake reference of NODE when non-nil.
 
 Only the data that `flake show --json' emits is shown: the node
 type, full path, the derivation name and a description.  There is
 no store path, so the requisites view and copy-store-path actions
 are unavailable here."
-  (let ((buf (get-buffer-create (format "*nixos-flake %s*" name)))
-        (key (list 'flake name data ref)))
+  (let* ((node (nixos--flake-node-with-ref
+                node (or ref (nixos-flake-node-ref node))))
+         (path (nixos-flake-node-path node))
+         (buf (get-buffer-create (format "*nixos-flake %s*" path)))
+         (key (list 'flake node)))
     (with-current-buffer buf
       (nixos--unless-rendered key
         (nixos--ensure-browse-mode)
-        (nixos--browse-setup 'flake name)
-        (setq-local nixos--browse-flake-ref ref)
+        (nixos--browse-setup 'flake path)
+        (setq-local nixos--browse-flake-ref
+                    (nixos-flake-node-ref node))
         (nixos--install-detail-row
          (nixos-detail-row-create
-          :key (list 'flake name)
-          :type 'flake
-          :name name
-          :data data
-          :ref ref))))
+          :key (list 'flake path)
+          :object node))))
     (pop-to-buffer buf nixos-display-buffer-action)))
 
 (defun nixos--flake-leaf-p (node)
@@ -1244,11 +1369,11 @@ grouping attrsets and empty system subtrees do not."
   (declare (pure t) (side-effect-free t))
   (and (hash-table-p node) (gethash "type" node)))
 
-(defun nixos--flake-flatten (json)
+(defun nixos--flake-flatten (json &optional ref)
   "Flatten `nix flake show --json' JSON into a path-keyed hash table.
 JSON is the parsed top-level hash table.  Returns a hash table
 mapping full dotted paths (e.g. \"packages.x86_64-linux.hello\")
-to the leaf hash table.
+to `nixos-flake-node' objects.  REF is stored on every node.
 
 Recurses through every attrset: top-level output attrs, the
 optional system level, and any deeper grouping.  A node is a leaf
@@ -1263,7 +1388,9 @@ into rather than shown."
                       (walk path (aref node i))))
                    ((hash-table-p node)
                     (if (nixos--flake-leaf-p node)
-                        (puthash path node table)
+                        (puthash path
+                                 (nixos--flake-node-from-json path node ref)
+                                 table)
                       (maphash
                        (lambda (key child)
                          (let ((seg (if (stringp key) key (prin1-to-string key))))
@@ -1437,17 +1564,16 @@ line of point."
       (user-error "No flake reference in this buffer"))
     (nixos-flake ref)))
 
-(defun nixos--display-flake-overview (ref cache &optional meta)
-  "Create a whole-flake detail buffer for REF from CACHE.
-CACHE is the path-keyed leaf hash table from
-`nixos--flake-flatten'.  META is optional data from
-`nix flake metadata --json' shown as flake-level fields above the
-output list.  Pressing RET (or clicking) on a line opens the node's
-detail buffer via `nixos--display-flake'."
-  (let* ((buf-name (format "*nixos-flake %s*"
+(defun nixos--display-flake-overview (overview)
+  "Create a whole-flake detail buffer for OVERVIEW.
+OVERVIEW is a `nixos-flake-overview'.  Pressing RET (or clicking)
+on a line opens the node's detail buffer via
+`nixos--display-flake'."
+  (let* ((ref (nixos-flake-overview-ref overview))
+         (buf-name (format "*nixos-flake %s*"
                            (nixos--abbreviate-path ref)))
          (buf (get-buffer-create buf-name))
-         (key (list 'flake-overview ref cache meta)))
+         (key (list 'flake-overview overview)))
     (with-current-buffer buf
       (nixos--unless-rendered key
         (nixos--ensure-browse-mode)
@@ -1462,17 +1588,10 @@ detail buffer via `nixos--display-flake'."
         (setq-local list-detail-indent 0)
         (setq-local nixos--browse-flake-ref ref)
         (setq-local nixos--browse-name ref)
-        (let ((data (list :ref ref
-                          :cache cache
-                          :meta meta
-                          :inputs (nixos--flake-inputs meta))))
-          (nixos--install-detail-row
-           (nixos-detail-row-create
-            :key (list 'flake-overview ref)
-            :type 'flake-overview
-            :name ref
-            :data data
-            :ref ref)))))
+        (nixos--install-detail-row
+         (nixos-detail-row-create
+          :key (list 'flake-overview ref)
+          :object overview))))
     (pop-to-buffer buf nixos-display-buffer-action)))
 
 ;;;###autoload
@@ -1502,11 +1621,12 @@ argument or from a bookmark)."
       (cond
        ((and (consp show) (car show))
         (let* ((json (car show))
-               (cache (nixos--flake-flatten json))
+               (cache (nixos--flake-flatten json ref))
                (meta (car (nixos--call-flake-metadata ref))))
           (setq nixos--flake-cache cache
                 nixos--flake-ref ref)
-          (nixos--display-flake-overview ref cache meta)))
+          (nixos--display-flake-overview
+           (nixos--make-flake-overview ref cache meta))))
        ((consp show)
         (user-error "Flake show failed:\n%s" (cdr show)))
        (t (user-error "`nix' executable not found (check `nix-executable')"))))))
@@ -1629,25 +1749,24 @@ Returns the same format as `nixos--call-nix-package-expr'."
 
 (defun nixos--package-meta (package-name)
   "Fetch metadata, outPath, version and build deps for PACKAGE-NAME.
-Returns an alist with keys `meta' (hash table), `outPath' (string),
-`version' (string), `buildInputs' (vector of dep attrsets), and
-`nativeBuildInputs' (vector of dep attrsets), or nil if
-nix-instantiate is not available.
+Returns a `nixos-package' object, or nil if nix-instantiate is not
+available.
 
 Results are memoized: since Nix store paths are immutable, the
 metadata for a given package is stable forever."
   (unless nixos--package-meta-cache
     (setq nixos--package-meta-cache (make-hash-table :test 'equal)))
   (with-memoization (gethash package-name nixos--package-meta-cache)
-    (car (nixos--call-nix-package-expr
-          (concat "{cand}: let"
-                  "  pkgs = import <nixpkgs> {};"
-                  "  segments = builtins.filter builtins.isString"
-                  "    (builtins.split \"\\\\.\" cand);"
-                  "  pkg = builtins.foldl' (s: seg:"
-                  "    builtins.getAttr seg s) pkgs segments;"
-                  nixos--package-expr-tail)
-          "--argstr" "cand" package-name))))
+    (when-let* ((info (car (nixos--call-nix-package-expr
+                            (concat "{cand}: let"
+                                    "  pkgs = import <nixpkgs> {};"
+                                    "  segments = builtins.filter builtins.isString"
+                                    "    (builtins.split \"\\\\.\" cand);"
+                                    "  pkg = builtins.foldl' (s: seg:"
+                                    "    builtins.getAttr seg s) pkgs segments;"
+                                    nixos--package-expr-tail)
+                            "--argstr" "cand" package-name))))
+      (nixos-package-from-info package-name info))))
 
 
 ;;; Bookmarks
@@ -1730,19 +1849,17 @@ Called by the bookmark system."
                     (let ((default-directory dir))
                       (nixos-package-local)))
                    (_ (nixos-package name))))
-        (flake (let ((ref (alist-get 'source bookmark)))
-                 (let ((data (and nixos--flake-cache
-                                  (gethash name nixos--flake-cache))))
-                   (if data
-                       (nixos--display-flake name data ref)
-                     (let ((json (and ref (car (nixos--call-flake-show ref))))
-                           cache)
-                       (when (hash-table-p json)
-                         (setq cache (nixos--flake-flatten json)))
-                       (let ((data (and cache (gethash name cache))))
-                         (if data
-                             (nixos--display-flake name data ref)
-                           (user-error "Flake node `%s' not found" name))))))))
+        (flake (let* ((ref (alist-get 'source bookmark))
+                      (node (and nixos--flake-cache
+                                 (gethash name nixos--flake-cache))))
+                 (unless node
+                   (let ((json (and ref (car (nixos--call-flake-show ref)))))
+                     (when (hash-table-p json)
+                       (let ((cache (nixos--flake-flatten json ref)))
+                         (setq node (gethash name cache))))))
+                 (if node
+                     (nixos--display-flake node ref)
+                   (user-error "Flake node `%s' not found" name))))
         (t (user-error "Unknown bookmark type %s" type))))))
 
 
@@ -1799,8 +1916,10 @@ No memoization — intended for local development where
                           "  pkg = pkgs.callPackage ./default.nix {};"
                           nixos--package-expr-tail))))
       (if info
-          (nixos--display-package (or (alist-get 'pname info) display-name)
-                                  info (cons 'local full-dir))
+          (nixos--display-package
+           (nixos-package-from-info
+            (or (alist-get 'pname info) display-name)
+            info (cons 'local full-dir)))
         (user-error "%sdefault.nix:\n%s" display-name stderr)))))
 
 ;;;###autoload
@@ -1821,8 +1940,10 @@ tarball may change between invocations."
     (pcase-let ((`(,info . ,stderr)
                  (nixos--call-nix-url-expr url)))
       (if info
-          (nixos--display-package (or (alist-get 'pname info) display-name)
-                                  info (cons 'url url))
+          (nixos--display-package
+           (nixos-package-from-info
+            (or (alist-get 'pname info) display-name)
+            info (cons 'url url)))
         (user-error "URL %s:\n%s" url stderr)))))
 
 
@@ -2255,19 +2376,19 @@ stays.  A table mode adds this function to
                                              columns sort-key
                                              extract-fields
                                              visit-fn url-fmt cache-fn
-                                             key-fn group-fn collection-fn)
+                                             name-fn group-fn collection-fn)
   "Define a `list-mode' browse table for TYPE (a symbol, e.g. option).
 TYPE names the mode, its keymap, its command and its helper
 functions.  MODE-LABEL is the mode line indicator.  BUFFER-NAME is
 the name of the table buffer.  COLUMNS is the value of
 `list-mode-columns', and SORT-KEY the initial sort key.
-EXTRACT-FIELDS holds one form per cell after the name, and VISIT-FN
-is the command that opens a detail buffer.  URL-FMT is the URL
-template of the search command.  CACHE-FN returns the cache hash
-table, and KEY-FN shortens a cache key to an entry name.  GROUP-FN,
-when non-nil, takes an entry name and returns the group name of
-that entry.  COLLECTION-FN returns the `list-collection' of the
-table.  Internal use only."
+EXTRACT-FIELDS holds one form per cell after the name over OBJECT,
+and VISIT-FN is the command that opens a detail buffer.  URL-FMT is
+the URL template of the search command.  CACHE-FN returns a hash
+table of objects and NAME-FN returns the name of an object.
+GROUP-FN, when non-nil, takes an entry name and returns the group
+name of that entry.  COLLECTION-FN returns the `list-collection'
+of the table.  Internal use only."
   (declare (indent 1))
   (let* ((typestr (symbol-name type))
          (mode (intern (format "nixos-browse-%ss-mode" typestr)))
@@ -2331,13 +2452,14 @@ table.  Internal use only."
            (add-hook 'context-menu-functions
                      #'nixos-browse-table-context-menu nil t)))
 
-       (defun ,row-fn (name data)
-         ,(format "Return a browse table row for %s NAME with DATA." typestr)
-         (make-nixos-table-row
-          :name name
-          :cells (vector (nixos--propertize name 'nixos-package-name)
-                         ,@extract-fields)
-          :visit #',visit-fn))
+       (defun ,row-fn (object)
+         ,(format "Return a browse table row for %s OBJECT." typestr)
+         (let ((name (funcall ,name-fn object)))
+           (make-nixos-table-row
+            :name name
+            :cells (vector (nixos--propertize name 'nixos-package-name)
+                           ,@extract-fields)
+            :visit #',visit-fn)))
 
        (defun ,rows-fn (&optional name-list)
          ,(format "Return the rows of the %s table.
@@ -2348,10 +2470,10 @@ the list." typestr)
            (if (= (hash-table-count items) 0)
                (user-error "No %s loaded (check the JSON file)" ,typestr)
              (maphash
-              (lambda (raw-key data)
-                (let ((name ,(if key-fn `(funcall ,key-fn raw-key) 'raw-key)))
+              (lambda (_key object)
+                (let ((name (funcall ,name-fn object)))
                   (when (or (null name-list) (member name name-list))
-                    (push (,row-fn name data) rows))))
+                    (push (,row-fn object) rows))))
               items)
              (nreverse rows))))
 
@@ -2438,16 +2560,16 @@ keeps the width of a short type word."
   :columns (nixos--option-columns)
   :sort-key ("Option" . nil)
   :group-fn #'nixos--option-group-name
-  :extract-fields ((or (gethash "type" data) "")
+  :extract-fields ((or (nixos-option-type object) "")
                    (nixos--propertize
                     (or (nixos--trim-description
-                         (nixos--slurp-description data)) "")
+                         (nixos-option-description object)) "")
                     'nixos-description))
   :visit-fn nixos-option
   :url-fmt nixos-option-search-url-template
   :cache-fn nixos--options-load
-  :collection-fn nixos--option-collection
-  :key-fn nil)
+  :name-fn #'nixos-option-name
+  :collection-fn nixos--option-collection)
 
 
 ;;; Eldoc
@@ -2460,9 +2582,8 @@ options cache is already populated (does not trigger a load)."
   (when (and (derived-mode-p 'nix-mode)
              nixos--options-cache)
     (when-let* ((opt (nixos--option-at-point))
-                (data (gethash opt nixos--options-cache))
-                (desc (nixos--slurp-description data)))
-      (funcall callback desc))))
+                (option (gethash opt nixos--options-cache)))
+      (funcall callback (or (nixos-option-description option) "")))))
 
 ;;;###autoload
 (defun nixos-eldoc-setup ()
@@ -2495,17 +2616,17 @@ as a version and not as the text that it prints."
   :buffer-name "*Nix Packages*"
   :columns (nixos--package-columns)
   :sort-key ("Package" . nil)
-  :extract-fields ((nixos--propertize (or (gethash "version" data) "")
+  :extract-fields ((nixos--propertize (or (nixos-package-version object) "")
                                       'nixos-version)
                    (nixos--propertize
                     (or (nixos--trim-description
-                         (nixos--slurp-description data)) "")
+                         (nixos--package-summary object)) "")
                     'nixos-description))
   :visit-fn nixos-package
   :url-fmt nixos-package-search-url-template
   :cache-fn nixos--packages-load
-  :collection-fn nixos--package-collection
-  :key-fn (lambda (k) (string-remove-prefix nixos--package-key-prefix k)))
+  :name-fn #'nixos-package-name
+  :collection-fn nixos--package-collection)
 
 
 ;; The browse-table commands are defined inside the macro above; the
