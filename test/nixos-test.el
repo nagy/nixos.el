@@ -1839,6 +1839,31 @@ into the matching export while point sits in a table."
   (should (equal (nixos--value-to-string (make-hash-table :test 'equal)) "{}"))
   (should (equal (nixos--value-to-string 'sym) "sym")))
 
+(ert-deftest nixos-display-package-sets-default-directory ()
+  "`nixos--display-package' uses the store path, or a temp dir as fallback."
+  (let* ((store-dir (make-temp-file "nixos-store-" t))
+         (temporary-file-directory "/tmp/nixos-test-temp/")
+         (browse-buf nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'pop-to-buffer)
+                   (lambda (buf &optional _action)
+                     (setq browse-buf buf)
+                     (set-buffer buf))))
+          (dolist (case (list (cons store-dir (file-name-as-directory store-dir))
+                              (cons "/nix/store/does-not-exist"
+                                    (file-name-as-directory
+                                     temporary-file-directory))
+                              (cons nil
+                                    (file-name-as-directory
+                                     temporary-file-directory))))
+            (nixos--display-package
+             (nixos-package-from-info
+              "htop" (and (car case) (list (cons 'outPath (car case))))))
+            (with-current-buffer browse-buf
+              (should (equal default-directory (cdr case))))
+            (kill-buffer browse-buf)))
+      (delete-directory store-dir t))))
+
 (ert-deftest nixos-display-package-deps ()
   "`nixos--display-package' renders buildInputs/nativeBuildInputs with store paths."
   (let ((meta (make-hash-table :test 'equal))

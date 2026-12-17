@@ -1233,9 +1233,11 @@ the folds of a reader."
 
 (defun nixos--display-package (package)
   "Create a formatted detail buffer for PACKAGE.
-A non-nil origin of PACKAGE keeps the renderer from pointing
-`default-directory' at the store path, because the buffer is for a
-local project or a remote tarball and not an installed Nix package."
+Point `default-directory' at the store path when it exists, or at the
+variable `temporary-file-directory' otherwise.  A non-nil origin of PACKAGE
+keeps the renderer from pointing `default-directory' at the store
+path, because the buffer is for a local project or a remote tarball
+and not an installed Nix package."
   (let* ((name (nixos-package-name package))
          (source (nixos-package-source package))
          (out-path (nixos-package-out-path package))
@@ -1246,8 +1248,11 @@ local project or a remote tarball and not an installed Nix package."
       (nixos--unless-rendered key
         (nixos--ensure-browse-mode)
         (nixos--browse-setup 'package name out-path source position)
-        (when (and (null source) out-path (file-directory-p out-path))
-          (setq default-directory (file-name-as-directory out-path)))
+        (when (null source)
+          (setq default-directory
+                (if (and out-path (file-directory-p out-path))
+                    (file-name-as-directory out-path)
+                  (file-name-as-directory temporary-file-directory))))
         (nixos--install-detail-row
          (nixos-detail-row-create
           :key (list 'package name)
