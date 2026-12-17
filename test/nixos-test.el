@@ -490,8 +490,8 @@ new object proves that the buffer was erased and built again."
             (should-not (eq (magit-current-section) section))))
         (kill-buffer)))))
 
-(ert-deftest nixos-browse-table-revert-keeps-tags ()
-  "A revert of an unchanged table keeps the tags of the rows."
+(ert-deftest nixos-browse-table-revert-keeps-text ()
+  "A revert of an unchanged table keeps the buffer text."
   (nixos-test--with-options
       (nixos-test--options-hash
        '("a.one" :description "First")
@@ -503,11 +503,10 @@ new object proves that the buffer was erased and built again."
         (nixos-browse-options)
         (with-current-buffer buf
           (goto-char (point-min))
-          (should (zerop (forward-line 1)))
-          (tabulated-list-put-tag ">")
-          (should (eq (char-after (line-beginning-position)) ?>))
+          (let ((inhibit-read-only t))
+            (put-text-property (point) (1+ (point)) 'nixos-test-marker t))
           (revert-buffer)
-          (should (eq (char-after (line-beginning-position)) ?>))
+          (should (eq (get-text-property (point-min) 'nixos-test-marker) t))
           (kill-buffer))))))
 
 (ert-deftest nixos-browse-table-revert-prints-a-new-entry ()

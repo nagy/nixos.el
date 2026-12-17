@@ -2427,7 +2427,6 @@ of the table.  Internal use only."
 \\{%s}" typestr mode-map)
          :interactive nil
          (setq-local list-mode-columns ,columns)
-         (setq-local tabulated-list-padding 2)
          (setq-local list-mode-default-sort-key ',sort-key)
          (setq-local tabulated-list-groups
                      ,(if group-fn
