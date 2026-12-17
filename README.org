@@ -50,12 +50,8 @@ prefix exports the visible rows: =e m= writes a Markdown table and =e n=
 writes a package table as a Nix list of =pkgs= attributes.
 
 The table fits its columns to the window, so the description stays
-visible.  The name column never goes below
-=nixos-browse-table-name-min-width=, and the description never below
-=nixos-browse-table-description-min-width=, so a narrow window cannot
-shrink a table to a handful of names.  Use ={= and =}= to resize a
-column by hand; the fit keeps the change, and a resize of the frame
-shares the space again.
+visible.  Use ={= and =}= to resize a column by hand; the fit keeps
+the change, and a resize of the frame shares the space again.
 
 * Detail buffers
 

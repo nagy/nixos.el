@@ -113,9 +113,7 @@ through `list-mode-set-rows`.  Option groups go through
 `tabulated-list-groups`, which the library's print honours.
 
 The columns come from `nixos--option-columns` and
-`nixos--package-columns` and not from a literal vector, so the two
-width defcustoms reach the fit: a column with a short label and wide
-cells declares `:min-width`, or the fit shrinks it to its header.
+`nixos--package-columns` and not from a literal vector.
 
 Do not replace `tabulated-list-printer` or the revert function of a
 table: the printer attaches the row to every printed line, and

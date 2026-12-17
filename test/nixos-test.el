@@ -1361,28 +1361,8 @@ width, so the span must not reach into the blank padding."
         (should-not (get-text-property end 'mouse-face))))))
 
 
-(ert-deftest nixos-browse-table-declares-column-minimums ()
-  "The name and description columns keep the configured minimum width."
-  (let ((nixos-browse-table-name-min-width 12)
-        (nixos-browse-table-description-min-width 18))
-    (let* ((entries (list (list "a"
-                                (vector "services.nginx.locations.<name>.proxyPass"
-                                        "string of strings"
-                                        "A very long option description that fills the column."))))
-           (widths (mapcar (lambda (column) (nth 1 column))
-                           (append (list-mode--fit-columns
-                                    (nixos--option-columns) entries 70 nil nil)
-                                   nil))))
-      (should (>= (nth 0 widths) 12))
-      (should (>= (nth 2 widths) 18)))))
-
-(ert-deftest nixos-browse-table-columns-read-the-defcustoms ()
-  "The table columns carry the minima of the options at the mode start."
-  (let ((nixos-browse-table-name-min-width 33))
-    (should (equal 33 (plist-get (nthcdr 3 (aref (nixos--option-columns) 0))
-                                 :min-width)))
-    (should (equal 33 (plist-get (nthcdr 3 (aref (nixos--package-columns) 0))
-                                 :min-width))))
+(ert-deftest nixos-browse-table-package-column-properties ()
+  "The version column sorts as a version and right-aligns."
   (should (eq 'nixos--package-version-lessp
               (nth 2 (aref (nixos--package-columns) 1))))
   (should (eq t (plist-get (nthcdr 3 (aref (nixos--package-columns) 1))
@@ -2902,7 +2882,7 @@ that names a node carries that node's source."
             (should outputs)))
         (should (zerop list-detail-indent))
         (should (= nixos--flake-input-indent 2))
-      (kill-buffer displayed)))))
+       (kill-buffer displayed)))))
 
 (ert-deftest nixos-flake-overview-revert ()
   "`revert-buffer' reruns `nixos-flake' on the reference of the buffer.

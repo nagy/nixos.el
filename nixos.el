@@ -158,21 +158,6 @@ this option for one call."
   :type '(choice (const :tag "Selected window" nil) function)
   :group 'nixos)
 
-(defcustom nixos-browse-table-name-min-width 40
-  "Narrowest name column of a browse table.
-The fit shrinks the columns when the window cannot hold them, and
-the column that names the row never goes below this width."
-  :type 'integer
-  :group 'nixos)
-
-(defcustom nixos-browse-table-description-min-width 30
-  "Narrowest description column of a browse table.
-The last column of a table takes the space that the others leave,
-so this value decides how much the description keeps when the
-window is narrow."
-  :type 'integer
-  :group 'nixos)
-
 ;;; Faces
 
 (defface nixos-package-name
@@ -781,7 +766,7 @@ POSITION is a `FILE:LINE[:COLUMN]' string from `meta.position'."
   "Return the detail map of OPTION."
   (append
    (list (cons "Name" (list-cell (nixos-option-name option)
-                                  'nixos-package-name))
+                                 'nixos-package-name))
          (cons "Type" (or (nixos-option-type option) ""))
          (cons "Default"
                (nixos--value-to-string (nixos-option-default option))))
@@ -2540,16 +2525,10 @@ to filter the view in-place." typestr typestr mode-map visit search-url)
           (list :name-list name-list :name-prefix name-prefix))))))
 
 (defun nixos--option-columns ()
-  "Return the columns of the option table.
-The name and the description declare a minimum width, because the
-fit reads the label alone otherwise, and a label of six characters
-would shrink the column that names the row to six.  The type column
-keeps the width of a short type word."
-  (vector (list "Option" 50 t
-                :min-width nixos-browse-table-name-min-width)
-          (list "Type" 20 t :min-width 8)
-          (list "Description" 0 nil
-                :min-width nixos-browse-table-description-min-width)))
+  "Return the columns of the option table."
+  (vector (list "Option" 50 t)
+          (list "Type" 20 t)
+          (list "Description" 0 nil)))
 
 ;; Options table
 
@@ -2599,16 +2578,11 @@ Add this alongside `nixos-thing-at-point-setup' in
 ;;; Package Browse Mode
 
 (defun nixos--package-columns ()
-  "Return the columns of the package table.
-The name and the description declare a minimum width, and the
-version column keeps the width of a short version, because it sorts
-as a version and not as the text that it prints."
-  (vector (list "Package" 40 t
-                :min-width nixos-browse-table-name-min-width)
+  "Return the columns of the package table."
+  (vector (list "Package" 40 t)
           (list "Version" 15 'nixos--package-version-lessp
-                :right-align t :min-width 8)
-          (list "Description" 0 nil
-                :min-width nixos-browse-table-description-min-width)))
+                :right-align t)
+          (list "Description" 0 nil)))
 
 (nixos--define-browse-mode package
   :mode-label "NixOS-Packages"
