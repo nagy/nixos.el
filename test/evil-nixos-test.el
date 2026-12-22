@@ -218,6 +218,11 @@ layer adds one for `nixos-browse-mode'."
           (should-not (oref section hidden))))
       (kill-buffer))))
 
+(ert-deftest evil-nixos-goto-definition-declares-its-mode ()
+  "The goto definition command applies to browse buffers."
+  (should (equal (command-modes 'evil-nixos-goto-definition)
+                 '(nixos-browse-mode))))
+
 (provide 'evil-nixos-test)
 
 ;;; evil-nixos-test.el ends here

@@ -73,6 +73,7 @@ A package detail buffer carries the position of its source file in
 `nixos--browse-position'.  A buffer without that field falls through
 to `evil-goto-definition', which follows the package name or the link
 under point."
+  (declare (modes nixos-browse-mode))
   (interactive)
   (let ((position (and (boundp 'nixos--browse-position)
                        nixos--browse-position)))

@@ -3064,5 +3064,27 @@ plain `face' property.  Each face must also name `font-lock-face'."
     (goto-char (point-min))
     (should-error (nixos-flake-visit-output) :type 'user-error)))
 
+(ert-deftest nixos-browse-command-modes ()
+  "Detail and table commands name the modes they serve."
+  (dolist (command '(nixos-browse-show-requisites
+                     nixos-browse-copy-store-path
+                     nixos-browse-search-url
+                     nixos-browse-refresh
+                     nixos-flake-visit-output
+                     nixos--flake-overview-refresh))
+    (should (equal (command-modes command) '(nixos-browse-mode))))
+  (dolist (command '(nixos-browse-table-other-window
+                     nixos-browse-table-other-window-mouse
+                     nixos-browse-table-copy-name
+                     nixos-browse-export-markdown
+                     nixos-browse-export-nix))
+    (should (equal (command-modes command)
+                   '(nixos-browse-options-mode nixos-browse-packages-mode))))
+  (should (equal (command-modes 'nixos-thing-at-point-setup) '(nix-mode)))
+  (dolist (command '(nixos-flake nixos-option nixos-package
+                     nixos-package-local nixos-package-url
+                     nixos-refresh-cache))
+    (should-not (command-modes command))))
+
 (provide 'nixos-test)
 ;;; nixos-test.el ends here

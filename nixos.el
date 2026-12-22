@@ -1116,6 +1116,7 @@ were."
 (defun nixos-browse-show-requisites ()
   "Open the store path of the current package in `nix-store-path-mode'.
 This shows requisites, references, derivers, etc."
+  (declare (modes nixos-browse-mode))
   (interactive)
   (unless (eq nixos--browse-type 'package)
     (user-error "Requisites view only available for packages"))
@@ -1128,6 +1129,7 @@ This shows requisites, references, derivers, etc."
 
 (defun nixos-browse-copy-store-path ()
   "Copy the store path of the current package to the kill ring."
+  (declare (modes nixos-browse-mode))
   (interactive)
   (unless (eq nixos--browse-type 'package)
     (user-error "Store path only available for packages"))
@@ -1162,6 +1164,7 @@ space reaches search.nixos.org intact."
 
 (defun nixos-browse-search-url ()
   "Open the current option or package on search.nixos.org."
+  (declare (modes nixos-browse-mode))
   (interactive)
   (when (eq nixos--browse-type 'flake)
     (user-error "Flake nodes are not on search.nixos.org"))
@@ -1177,6 +1180,7 @@ space reaches search.nixos.org intact."
 Optional IGNORED args accommodate `revert-buffer-function' calling
 convention.  A render keeps the folds and the line of point, so the
 refresh itself only fetches the data again."
+  (declare (modes nixos-browse-mode))
   (interactive)
   (unless nixos--browse-name
     (user-error "Nothing to refresh"))
@@ -1527,6 +1531,7 @@ describes no file on the disk yet.  Return nil entirely when the
   "Open the typed value at point in a flake overview.
 An output line carries a `list-link' value, and metadata fields and
 input sources carry `url' and `list-path' values."
+  (declare (modes nixos-browse-mode))
   (interactive)
   (let ((value (list-value-at-point)))
     (unless value
@@ -1548,6 +1553,7 @@ Optional IGNORED args accommodate `revert-buffer-function' calling
 convention.  A refresh runs `nix flake show' again on the reference
 of the buffer, and the render keeps the folds of the reader and the
 line of point."
+  (declare (modes nixos-browse-mode))
   (interactive)
   (let ((ref nixos--browse-flake-ref))
     (unless ref
@@ -1986,6 +1992,7 @@ identifier like \"services.postgresql.enable\"."
 Add this to `nix-mode-hook' for automatic setup:
 
   (add-hook \\='nix-mode-hook #\\='nixos-thing-at-point-setup)"
+  (declare (modes nix-mode))
   (interactive)
   (setq-local thing-at-point-provider-alist
               (cons '(nixos-option . nixos--option-at-point)
@@ -2144,6 +2151,7 @@ table opens an option even when another table holds the selection."
 
 (defun nixos-browse-table-other-window ()
   "Open the detail buffer of the entry at point in another window."
+  (declare (modes nixos-browse-options-mode nixos-browse-packages-mode))
   (interactive)
   (nixos--browse-table-display (list-mode-row-at-point)
                               #'display-buffer-other-window))
@@ -2152,6 +2160,7 @@ table opens an option even when another table holds the selection."
   "Open the table row under the mouse click EVENT in another window.
 A click does not select its window, so the command reads the table
 mode of the clicked buffer and not of the current one."
+  (declare (modes nixos-browse-options-mode nixos-browse-packages-mode))
   (interactive "e")
   (let* ((start (event-start event))
          (window (posn-window start))
@@ -2163,6 +2172,7 @@ mode of the clicked buffer and not of the current one."
 
 (defun nixos-browse-table-copy-name ()
   "Copy the name of the table entry at point to the kill ring."
+  (declare (modes nixos-browse-options-mode nixos-browse-packages-mode))
   (interactive)
   (let ((name (or (list-mode-key-at-point)
                   (user-error "No entry on this line"))))
@@ -2282,6 +2292,7 @@ A repeat export of the same format and table reuses the buffer."
 (defun nixos-browse-export-markdown ()
   "Export the visible table rows to a read-only Markdown buffer.
 The export follows the current sort, the filter and the groups."
+  (declare (modes nixos-browse-options-mode nixos-browse-packages-mode))
   (interactive)
   (unless (derived-mode-p 'list-mode)
     (user-error "Not a nixos table buffer"))
@@ -2292,6 +2303,7 @@ The export follows the current sort, the filter and the groups."
 (defun nixos-browse-export-nix ()
   "Export the visible package rows as a Nix list below `pkgs'.
 The text pastes into `environment.systemPackages'."
+  (declare (modes nixos-browse-options-mode nixos-browse-packages-mode))
   (interactive)
   (unless (derived-mode-p 'list-mode)
     (user-error "Not a nixos table buffer"))
