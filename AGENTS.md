@@ -15,6 +15,7 @@ live in `README.org`.
 
 - `nixos.el`: caches, Nix callers, browse mode, detail buffers, flake
   browser, collection declarations, browse tables, Embark glue.
+- `nixos-iets.el`: iets command helpers.  Opt-in, the user loads it.
 - `ol-nixos.el`: Org link types.  Opt-in, the user loads it.
 - `evil-nixos.el`: Evil bindings.  Opt-in, the user loads it.
 - `test/`: ERT suites, one file per source unit.
@@ -156,6 +157,8 @@ with `skip-unless`.
 
 - Keep the literal `/etc/nixos-options.json` and `/etc/nixos-search.json` in
   the two defcustoms.  The `postPatch` option in `flake.nix` replaces them.
+  Keep `;; NIX-EMACS-PROGRAM: nixos-iets-executable iets` next to
+  `nixos-iets-executable`; the house Emacs build pins its default.
 - Keep the package header accurate: `nagy.emacs` reads `Version:`, the
   `;;; <file> --- <summary>` line, `SPDX-License-Identifier:`, `URL:` and
   `Maintainer:` from it, and stops evaluation when a field it needs is
@@ -204,6 +207,7 @@ with `skip-unless`.
 ## Testing
 
 - `test/nixos-test.el` covers `nixos.el` and `ol-nixos.el`.
+  `test/nixos-iets-test.el` covers `nixos-iets.el`.
   `test/evil-nixos-test.el` covers `evil-nixos.el`.
 - `checkPhase` loads `test/*-test.el` by glob, so a new file needs no flake
   edit.  It calls `package-initialize` first, so a test never skips for a
@@ -233,6 +237,7 @@ with `skip-unless`.
 | list-mode | yes | the browse tables and the detail buffers derive from it; it owns the row print, the detail map render, the typed values, the sort, the point keeping and the column fit |
 | nix-mode | yes | `nix-instantiate-executable` and `nix-executable`; `nixos.el` loads it |
 | nix CLI | optional | `nix flake show`, `nix flake metadata` and the `nix eval` of `nixos-flake-package-paths` |
+| iets | optional | `nixos-iets.el` runs it; the `NIX-EMACS-PROGRAM` annotation pins its store path into `nixos-iets-executable` |
 | org-mode | optional | `ol-nixos.el` |
 | evil | optional | `evil-nixos.el` |
 | tired | optional | `tired-shorten-path` for `list-path` values in detail buffers |

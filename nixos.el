@@ -88,6 +88,8 @@
 (require 'nix-mode)
 (require 'thingatpt)
 (require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
 (require 'url-parse)
 
 (declare-function display-buffer-other-window "window")
@@ -1317,6 +1319,53 @@ and not an installed Nix package."
    :visit (lambda (row _context) (nixos--display-package-named row))
    :open (lambda (context)
            (funcall 'nixos-browse-packages--open context))))
+
+;;; Building
+
+(defun nixos--run-process (program args)
+  "Run PROGRAM with ARGS and return its standard output.
+Signal a `user-error' with the error output when the exit status
+is non-zero or PROGRAM is missing."
+  (let ((stderr-file (make-temp-file "nixos-stderr-")))
+    (unwind-protect
+        (with-temp-buffer
+          (condition-case err
+              (let ((status (apply #'call-process
+                                   program nil (list t stderr-file) nil
+                                   args)))
+                (if (zerop status)
+                    (buffer-string)
+                  (user-error "%s failed: %s"
+                              program
+                              (with-temp-buffer
+                                (insert-file-contents stderr-file)
+                                (string-trim (buffer-string))))))
+            (file-missing
+             (user-error "%s executable not found: %s"
+                         program (error-message-string err)))))
+      (delete-file stderr-file))))
+
+(defun nixos--build-store-path (lines)
+  "Return the first store path in build output LINES.
+Signal a `user-error' when LINES holds no store path."
+  (let* ((prefix (concat nix-store-dir "/"))
+         (outputs (seq-filter (lambda (line)
+                                (string-prefix-p prefix line))
+                              lines)))
+    (or (car outputs)
+        (user-error "No store path in the build output: %s" lines))))
+
+(defun nixos-build-derivation (drv)
+  "Build DRV with Nix and return the first output store path."
+  (require 'nix)
+  (nixos--build-store-path
+   (split-string
+    (nixos--run-process
+     nix-executable
+     (list "--extra-experimental-features" "nix-command flakes"
+           "build" "--no-link" "--print-out-paths"
+           (concat drv "^*")))
+    "\n" t)))
 
 ;;; Flakes
 
