@@ -40,48 +40,45 @@
                  (concat "\"" "a" "\\\"" "b" "\\\\"
                          "c" "\\n" "\\${x}" "\""))))
 
-(ert-deftest nixos-iets-instantiate ()
-  "Build the iets nix-instantiate argument list and read its output."
+(ert-deftest nixos-iets-arg-value ()
+  "Convert alist values to Nix expressions for `--arg'."
+  (let ((nix-store-dir "/nix/store"))
+    (should (equal (nixos-iets--arg-value "/nix/store/aaa-src")
+                   "builtins.storePath \"/nix/store/aaa-src\""))
+    (should (equal (nixos-iets--arg-value "a\"b")
+                   "\"a\\\"b\""))
+    (should (equal (nixos-iets--arg-value 42) "42"))))
+
+(ert-deftest nixos-iets-store-path ()
+  "The build output parser returns the first store path."
+  (let ((nix-store-dir "/nix/store"))
+    (should (equal (nixos-iets--store-path
+                    '("warning" "/nix/store/aaa-out"
+                      "/nix/store/bbb-dev"))
+                   "/nix/store/aaa-out"))
+    (should-error (nixos-iets--store-path '("no path"))
+                  :type 'user-error)))
+
+(ert-deftest nixos-iets-build ()
+  "Build an attribute with iets and return its output store path."
   (let ((nixos-iets-executable "iets")
         (nix-store-dir "/nix/store"))
-    (cl-letf (((symbol-function 'nixos--run-process)
+    (cl-letf (((symbol-function 'nixos-iets--run-process)
                (lambda (program args)
                  (should (equal program "iets"))
                  (should (equal args
-                                '("nix-instantiate" "<nixpkgs>"
-                                  "-A" "hello"
+                                '("build" "--impure"
+                                  "/example/nur-packages"
+                                  "-A" "lib.unpackFileRipunzip"
                                   "--arg" "src"
                                   "builtins.storePath \"/nix/store/aaa-src\""
                                   "--arg" "name" "\"a\\\"b\"")))
-                 "/nix/store/aaa-drv.drv!dev\n")))
-      (should (equal (nixos-iets-instantiate
-                      "<nixpkgs>" "hello"
+                 "/nix/store/aaa-out\n")))
+      (should (equal (nixos-iets-build
+                      "/example/nur-packages"
+                      "lib.unpackFileRipunzip"
                       '(("src" . "/nix/store/aaa-src")
                         ("name" . "a\"b")))
-                     "/nix/store/aaa-drv.drv")))))
-
-(ert-deftest nixos-iets-derivation-path ()
-  "Normalize the output of classic nix-instantiate."
-  (should (equal (nixos-iets--derivation-path
-                  "/nix/store/aaa-drv.drv\n")
-                 "/nix/store/aaa-drv.drv"))
-  (should (equal (nixos-iets--derivation-path
-                  "/nix/store/aaa-drv.drv!dev\n/nix/store/bbb.drv\n")
-                 "/nix/store/aaa-drv.drv"))
-  (should-error (nixos-iets--derivation-path "  \n")
-                :type 'user-error))
-
-(ert-deftest nixos-iets-build-derivation ()
-  "Run iets build and return the first output store path."
-  (let ((nixos-iets-executable "iets")
-        (nix-store-dir "/nix/store"))
-    (cl-letf (((symbol-function 'nixos--run-process)
-               (lambda (program args)
-                 (should (equal program "iets"))
-                 (should (equal args
-                                '("build" "/nix/store/x.drv")))
-                 "warning\n/nix/store/aaa-out\n")))
-      (should (equal (nixos-iets-build-derivation "/nix/store/x.drv")
                      "/nix/store/aaa-out")))))
 
 (provide 'nixos-iets-test)

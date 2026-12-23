@@ -3091,32 +3091,5 @@ plain `face' property.  Each face must also name `font-lock-face'."
                      nixos-refresh-cache))
     (should-not (command-modes command))))
 
-(ert-deftest nixos-build-store-path ()
-  "The build output parser returns the first store path."
-  (let ((nix-store-dir "/nix/store"))
-    (should (equal (nixos--build-store-path
-                    '("warning" "/nix/store/aaa-out"
-                      "/nix/store/bbb-dev"))
-                   "/nix/store/aaa-out"))
-    (should-error (nixos--build-store-path '("no path"))
-                  :type 'user-error)))
-
-(ert-deftest nixos-build-derivation ()
-  "Run nix build with the nix-command feature enabled."
-  (let ((nix-executable "nix")
-        (nix-store-dir "/nix/store"))
-    (cl-letf (((symbol-function 'nixos--run-process)
-               (lambda (program args)
-                 (should (equal program "nix"))
-                 (should (equal args
-                                '("--extra-experimental-features"
-                                  "nix-command flakes"
-                                  "build" "--no-link"
-                                  "--print-out-paths"
-                                  "/nix/store/x.drv^*")))
-                 "/nix/store/aaa-out\n")))
-      (should (equal (nixos-build-derivation "/nix/store/x.drv")
-                     "/nix/store/aaa-out")))))
-
 (provide 'nixos-test)
 ;;; nixos-test.el ends here
