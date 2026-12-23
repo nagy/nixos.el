@@ -505,6 +505,11 @@ upgrade), the Emacs session is restarted anyway."
       (file-missing (ignore err))))
   nixos--nixpkgs-root)
 
+(defun nixos-nixpkgs-path ()
+  "Return the store path of the first `<nixpkgs>' NIX_PATH entry.
+Return nil when NIX_PATH has none or nix-instantiate is unavailable."
+  (nixos--ensure-nixpkgs-root))
+
 
 ;;; Helpers
 

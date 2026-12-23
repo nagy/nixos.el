@@ -301,6 +301,11 @@ bound from PACKAGES."
             (nixos--ensure-nixpkgs-root)
             (should-not called)))))))
 
+(ert-deftest nixos-nixpkgs-path ()
+  "The public wrapper returns the cached nixpkgs root."
+  (let ((nixos--nixpkgs-root "/nix/store/nixpkgs-source"))
+    (should (equal (nixos-nixpkgs-path) "/nix/store/nixpkgs-source"))))
+
 (ert-deftest nixos-ensure-nixpkgs-root-failed-eval ()
   "`nixos--ensure-nixpkgs-root' stays nil when nix-instantiate fails."
   (let ((nixos--nixpkgs-root nil)
