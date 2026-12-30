@@ -71,9 +71,9 @@ a scalar, and a nil item value prints its key alone.
 
 Use the list-mode typed values: `url` for URLs and forge references,
 `list-path` for store paths, source positions and flake source paths,
-`list-link` for clickable names, and `list-cell` for face runs inside a
-cell.  A detail map key is a string key path; keep it stable across a
-refresh and unique among its siblings.
+`list-link` for clickable names, `list-time` for timestamps, and
+`list-cell` for face runs inside a cell.  A detail map key is a string
+key path; keep it stable across a refresh and unique among its siblings.
 
 ### Point keeping and folds
 
@@ -177,8 +177,8 @@ with `skip-unless`.
   `list-cell` or a typed value.  `list-detail` keeps both `face` and
   `font-lock-face` on every line.
 - Detail values use the `list-mode` typed values: `url`, `list-path`,
-  `list-link` and `list-cell`.  Do not restore the old `nixos-url`,
-  `nixos-path` or custom point-record machinery.
+  `list-link`, `list-time` and `list-cell`.  Do not restore the old
+  `nixos-url`, `nixos-path` or custom point-record machinery.
 - Keep `nixos--package-output-re` on both `legacyPackages` and `packages`.
   A narrower regexp leaks the other prefix into an entry name and into the
   Nix export.

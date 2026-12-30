@@ -2775,7 +2775,8 @@ claims a search."
       (should (equal (cdr (assoc "Revision" details)) "f00d"))
       ;; The date value carries the date face of this package.
       (should (eq (get-text-property
-                   0 'face (cdr (assoc "Last modified" details)))
+                   0 'face
+                   (list-value-text (cdr (assoc "Last modified" details))))
                   'nixos-date))
       ;; The input tree folds, so it carries no field of its own.
       (should-not (assoc "Inputs" details)))))

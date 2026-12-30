@@ -910,10 +910,9 @@ META is the hash table from `nix flake metadata --json', or nil."
                   (cons "Revision" (list-cell rev 'nixos-revision)))
                 (when (and last (not (eq last :null)))
                   (cons "Last modified"
-                        (list-cell
-                         (format-time-string "%Y-%m-%d %H:%M"
-                                             (seconds-to-time last))
-                         'nixos-date))))))))
+                        (list-time-create
+                         :time (seconds-to-time last)
+                         :face 'nixos-date))))))))
 
 (defun nixos--flake-input-source (node)
   "Return the source of input NODE as typed display text, or nil.
@@ -944,10 +943,11 @@ timestamp is present, the date is appended in parens."
         (let ((text (list-value-text (nixos--reference-value src))))
           (if (and last (not (eq last :null)))
               (concat text " ("
-                      (list-cell
-                       (format-time-string "%Y-%m-%d %H:%M:%S"
-                                           (seconds-to-time last))
-                       'nixos-date)
+                      (list-value-text
+                       (list-time-create
+                        :time (seconds-to-time last)
+                        :format "%Y-%m-%d %H:%M:%S"
+                        :face 'nixos-date))
                       ")")
             text))))))
 
