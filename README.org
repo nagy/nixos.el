@@ -29,7 +29,10 @@ interfaces for browsing NixOS options and Nix packages from Emacs.
 - Evil bindings for the detail buffers and the tables (opt-in module,
   enable with =(with-eval-after-load 'evil (require 'evil-nixos))=)
 - Detail buffers use the =list-mode= detail layer: aligned fields,
-  foldable sections with counts, and typed URL, path and link values
+  foldable sections with counts, and typed URL, path, link and commit
+  values
+- A flake revision opens the commit in Magit when the flake is a local
+  Git repository, and otherwise opens the forge commit page
 - Completion annotations, eldoc, and bookmark support
 - The option and package prompts and their browse tables share one
   =list-collection= declaration from =list-mode-collection=
@@ -64,6 +67,13 @@ to =4= show that many levels.  Fields align in one column, a section
 counts its entries, and the input tree and output list of a flake render
 as nested sections and items.  A refresh keeps the folded sections and
 the line of point.
+
+The =Revision= field of a flake overview is a typed commit value.  When
+the flake resolves to a local Git directory and Magit is available, the
+line is a proper Magit =commit= section, so =RET= shows the commit and
+Magit commands at point see the same section type as a commit in a Magit
+log or status buffer.  A flake whose revision is remote opens its forge
+commit page instead.
 
 * Data model
 

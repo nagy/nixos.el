@@ -92,6 +92,8 @@
 (require 'url-parse)
 
 (declare-function display-buffer-other-window "window")
+(declare-function magit-show-commit "magit-diff"
+                  (rev &optional args files module))
 
 (defgroup nixos nil
   "Browse NixOS options and packages."
@@ -363,6 +365,73 @@ REF is the flake reference.  CACHE maps output paths to
 `nixos-flake-node' objects.  META is the raw flake metadata hash
 table, or nil.  INPUTS is the lock input tree, or nil."
   ref cache meta inputs)
+
+(cl-defstruct (nixos-commit (:constructor nixos-commit-create))
+  "A commit that a flake revision names.
+REVISION is the commit object name.  DIRECTORY is a local Git
+working tree that can resolve it, or nil.  URL is the forge commit
+page, or nil."
+  revision directory url)
+
+(defun nixos--magit-available-p ()
+  "Return non-nil when Magit can show a commit."
+  (or (featurep 'magit)
+      (and (require 'magit nil t) t)))
+
+(defun nixos--commit-target-p (commit)
+  "Return non-nil when COMMIT has a directory or URL to visit."
+  (let ((directory (nixos-commit-directory commit)))
+    (or (and directory (file-directory-p directory))
+        (nixos-commit-url commit))))
+
+(cl-defmethod list-value-text ((value nixos-commit))
+  "Return VALUE as the revision text of COMMIT.
+The text keeps the value under `list-value' and paints in
+`nixos-revision'.  A commit with a directory or URL answers a
+click as well."
+  (let* ((revision (nixos-commit-revision value))
+         (target (nixos--commit-target-p value))
+         (text (propertize revision
+                           'list-value value
+                           'face 'nixos-revision
+                           'help-echo (if target
+                                          (format "Visit commit %s" revision)
+                                        (format "Commit %s" revision)))))
+    (when target
+      (put-text-property 0 (length text) 'mouse-face 'highlight text)
+      (put-text-property 0 (length text) 'follow-link t text))
+    text))
+
+(cl-defmethod list-value-section ((value nixos-commit))
+  "Return VALUE as a `commit' section when Magit can show it.
+A commit without a local directory keeps a plain leaf section;
+its typed value still visits a forge commit URL or signals when
+it has no target."
+  (let ((revision (nixos-commit-revision value))
+        (directory (nixos-commit-directory value)))
+    (when (and revision
+               directory
+               (file-directory-p directory)
+               (nixos--magit-available-p))
+      (cons 'commit revision))))
+
+(cl-defmethod list-value-visit ((value nixos-commit))
+  "Visit VALUE as a commit.
+Show it with `magit-show-commit' in its local repository when
+Magit is available, otherwise browse its forge commit URL."
+  (let* ((revision (nixos-commit-revision value))
+         (directory (nixos-commit-directory value))
+         (url (nixos-commit-url value)))
+    (cond
+     ((and directory
+           (file-directory-p directory)
+           (nixos--magit-available-p))
+      (let ((default-directory (file-name-as-directory directory)))
+        (magit-show-commit revision)))
+     (url (browse-url url))
+     ((and directory (file-directory-p directory))
+      (user-error "Magit is required to show commit %s" revision))
+     (t (user-error "No directory or URL for commit %s" revision)))))
 
 
 ;;; Cache
@@ -709,13 +778,11 @@ HELP is the help text of the key."
     ("sourcehut" . "https://git.sr.ht"))
   "Forge prefixes of a flake reference, as (NAME . HOST) conses.")
 
-(defun nixos--forge-ref-url (ref)
-  "Return the web URL of flake reference REF, or nil.
-REF names an input, as `github:OWNER/REPO', with an optional pinned
-REV as a third path segment.  GitHub, GitLab and sourcehut expand,
-and a pin points at the commit page of its forge.  A REF with another
-prefix, a query, or a wrong shape returns nil, so the caller keeps the
-literal reference."
+(defun nixos--forge-ref-parts (ref)
+  "Return (FORGE HOST OWNER REPO REV) for forge reference REF, or nil.
+REF names a forge reference with an optional pinned REV as a third
+path segment.  A REF with another prefix, a query, or a wrong shape
+returns nil."
   (when (and (stringp ref) (not (string-search "?" ref)))
     (let* ((colon (string-search ":" ref))
            (forge (and colon (substring ref 0 colon)))
@@ -724,13 +791,40 @@ literal reference."
       (when (and host
                  (memq (length parts) '(2 3))
                  (not (cl-some #'string-empty-p parts)))
-        (let ((owner (nth 0 parts))
-              (repo (nth 1 parts))
-              (rev (nth 2 parts))
-              (tree (if (equal forge "gitlab") "-/tree/" "tree/")))
-          (if rev
-              (format "%s/%s/%s/%s%s" host owner repo tree rev)
-            (format "%s/%s/%s" host owner repo)))))))
+        (list forge host (nth 0 parts) (nth 1 parts) (nth 2 parts))))))
+
+(defun nixos--forge-ref-url (ref)
+  "Return the web URL of flake reference REF, or nil.
+REF names an input, as `github:OWNER/REPO', with an optional pinned
+REV as a third path segment.  GitHub, GitLab and sourcehut expand,
+and a pin points at the commit page of its forge.  A REF with another
+prefix, a query, or a wrong shape returns nil, so the caller keeps the
+literal reference."
+  (when-let* ((parts (nixos--forge-ref-parts ref)))
+    (let* ((forge (nth 0 parts))
+           (host (nth 1 parts))
+           (owner (nth 2 parts))
+           (repo (nth 3 parts))
+           (rev (nth 4 parts))
+           (tree (if (equal forge "gitlab") "-/tree/" "tree/")))
+      (if rev
+          (format "%s/%s/%s/%s%s" host owner repo tree rev)
+        (format "%s/%s/%s" host owner repo)))))
+
+(defun nixos--forge-commit-url (ref)
+  "Return the commit page URL of forge reference REF, or nil.
+REF names a forge reference with a pinned revision, as
+`github:OWNER/REPO/REV'."
+  (when-let* ((parts (nixos--forge-ref-parts ref))
+              (rev (nth 4 parts)))
+    (let ((forge (nth 0 parts))
+          (host (nth 1 parts))
+          (owner (nth 2 parts))
+          (repo (nth 3 parts)))
+      (format "%s/%s/%s/%s%s"
+              host owner repo
+              (if (equal forge "gitlab") "-/commit/" "commit/")
+              rev))))
 
 (defun nixos--url-value (url)
   "Return URL as a typed URL value, or as plain text when it names no URL.
@@ -905,6 +999,49 @@ and the key must stay unique."
   "Return the detail map of flake NODE."
   (nixos--flake-details node))
 
+(defun nixos--file-url-path (url)
+  "Return the local path named by file URL URL, or nil."
+  (when (stringp url)
+    (let ((prefix (cond ((string-prefix-p "git+file://" url) "git+file://")
+                        ((string-prefix-p "file://" url) "file://"))))
+      (when prefix
+        (let* ((path (substring url (length prefix)))
+               (query (string-search "?" path)))
+          (url-unhex-string (if query (substring path 0 query) path)))))))
+
+(defun nixos--flake-commit-directory (meta)
+  "Return the local Git directory of flake metadata META, or nil."
+  (let* ((locked (nixos--json-field meta "locked"))
+         (locked-url (and (hash-table-p locked)
+                          (nixos--json-field locked "url")))
+         (url (nixos--json-field meta "url")))
+    (or (nixos--file-url-path locked-url)
+        (nixos--file-url-path url))))
+
+(defun nixos--flake-commit-url (meta revision)
+  "Return the forge commit URL of flake metadata META for REVISION."
+  (let* ((locked (nixos--json-field meta "locked"))
+         (type (and (hash-table-p locked)
+                    (nixos--json-field locked "type")))
+         (owner (and (hash-table-p locked)
+                     (nixos--json-field locked "owner")))
+         (repo (and (hash-table-p locked)
+                    (nixos--json-field locked "repo")))
+         (url (nixos--json-field meta "url"))
+         (ref (cond
+               ((and (stringp type) (stringp owner) (stringp repo))
+                (format "%s:%s/%s/%s" type owner repo revision))
+               ((stringp url)
+                (car (split-string url "?"))))))
+    (nixos--forge-commit-url ref)))
+
+(defun nixos--flake-commit (meta revision)
+  "Return a `nixos-commit' from flake metadata META for REVISION."
+  (nixos-commit-create
+   :revision revision
+   :directory (nixos--flake-commit-directory meta)
+   :url (nixos--flake-commit-url meta revision)))
+
 (defun nixos--flake-metadata-details (meta)
   "Return the detail map fields from flake metadata META.
 META is the hash table from `nix flake metadata --json', or nil."
@@ -924,7 +1061,7 @@ META is the hash table from `nix flake metadata --json', or nil."
                 (when (and url (not (string-empty-p url)))
                   (cons "URL" (nixos--url-value url)))
                 (when (and rev (not (string-empty-p rev)))
-                  (cons "Revision" (list-cell rev 'nixos-revision)))
+                  (cons "Revision" (nixos--flake-commit meta rev)))
                 (when (and last (not (eq last :null)))
                   (cons "Last modified"
                         (list-time-create
@@ -1108,10 +1245,13 @@ top-level input items stay flush."
     (magit-map-sections
      (lambda (section)
        (let ((value (oref section value)))
-         (when (and (consp value) (= (length value) 1))
+         (cond
+          ((and (consp value) (= (length value) 1))
            (push (cons (substring-no-properties (format "%s" (car value)))
                        (oref section start))
-                 index)))))
+                 index))
+          ((eq (oref section type) 'commit)
+           (push (cons "Revision" (oref section start)) index))))))
     (sort index (lambda (a b) (< (cdr a) (cdr b))))))
 
 
@@ -1557,7 +1697,7 @@ describes no file on the disk yet.  Return nil entirely when the
 (defun nixos-flake-visit-output ()
   "Open the typed value at point in a flake overview.
 An output line carries a `list-link' value, and metadata fields and
-input sources carry `url' and `list-path' values."
+input sources carry `url', `list-path' and `nixos-commit' values."
   (declare (modes nixos-browse-mode))
   (interactive)
   (let ((value (list-value-at-point)))
@@ -1606,6 +1746,12 @@ on a line opens the node's detail buffer via
         (setq-local bookmark-make-record-function nil)
         (setq-local revert-buffer-function #'nixos--flake-overview-refresh)
         (nixos--browse-setup 'flake ref)
+        (when-let* ((directory
+                     (nixos--flake-commit-directory
+                      (nixos-flake-overview-meta overview)))
+                    ((file-directory-p directory)))
+          (setq-local default-directory
+                      (file-name-as-directory directory)))
         (setq-local nixos--flake-input-indent
                     (default-value 'list-detail-indent))
         (setq-local list-detail-indent 0)

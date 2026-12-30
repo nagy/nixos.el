@@ -1958,6 +1958,96 @@ into the matching export while point sits in a table."
   (should-not (nixos--forge-ref-url "/nix/store/abc-source"))
   (should-not (nixos--forge-ref-url nil)))
 
+(ert-deftest nixos-forge-commit-url-expands-a-known-forge ()
+  "A pinned forge reference becomes its commit page URL."
+  (should (equal (nixos--forge-commit-url "github:owner/repo/abc123")
+                 "https://github.com/owner/repo/commit/abc123"))
+  (should (equal (nixos--forge-commit-url "gitlab:owner/repo/abc123")
+                 "https://gitlab.com/owner/repo/-/commit/abc123"))
+  (should (equal (nixos--forge-commit-url "sourcehut:~owner/repo/abc123")
+                 "https://git.sr.ht/~owner/repo/commit/abc123"))
+  (should-not (nixos--forge-commit-url "github:owner/repo"))
+  (should-not (nixos--forge-commit-url "github:owner/repo?dir=sub"))
+  (should-not (nixos--forge-commit-url "plain"))
+  (should-not (nixos--forge-commit-url nil)))
+
+(ert-deftest nixos-flake-commit-value ()
+  "A revision becomes a commit with a local directory or forge URL."
+  (let ((meta (make-hash-table :test 'equal))
+        (locked (make-hash-table :test 'equal)))
+    (puthash "type" "github" locked)
+    (puthash "owner" "owner" locked)
+    (puthash "repo" "repo" locked)
+    (puthash "locked" locked meta)
+    (let ((commit (nixos--flake-commit meta "f00d")))
+      (should-not (nixos-commit-directory commit))
+      (should (equal (nixos-commit-url commit)
+                     "https://github.com/owner/repo/commit/f00d"))))
+  (let ((meta (make-hash-table :test 'equal))
+        (locked (make-hash-table :test 'equal)))
+    (puthash "type" "git" locked)
+    (puthash "url" "file:///tmp/repo" locked)
+    (puthash "locked" locked meta)
+    (let ((commit (nixos--flake-commit meta "f00d")))
+      (should (equal (nixos-commit-directory commit) "/tmp/repo"))
+      (should-not (nixos-commit-url commit))))
+  (let ((meta (make-hash-table :test 'equal)))
+    (puthash "url" "git+file:///tmp/repo?ref=main" meta)
+    (should (equal (nixos--flake-commit-directory meta) "/tmp/repo")))
+  (let ((meta (make-hash-table :test 'equal)))
+    (puthash "url" "github:owner/repo/f00d?narHash=sha" meta)
+    (let ((commit (nixos--flake-commit meta "f00d")))
+      (should (equal (nixos-commit-url commit)
+                     "https://github.com/owner/repo/commit/f00d")))))
+
+(ert-deftest nixos-commit-visits-locally-or-by-url ()
+  "A commit visits its local repository through Magit, else its URL."
+  (let* ((dir (make-temp-file "nixos-commit-" t))
+         (commit (nixos-commit-create :revision "f00d" :directory dir))
+         (shown nil)
+         (default-directory temporary-file-directory))
+    (unwind-protect
+        (cl-letf (((symbol-function 'nixos--magit-available-p)
+                   (lambda () t))
+                  ((symbol-function 'magit-show-commit)
+                   (lambda (rev &rest _)
+                     (setq shown (list rev default-directory)))))
+          (list-value-visit commit)
+          (should (equal (car shown) "f00d"))
+          (should (equal (cadr shown) (file-name-as-directory dir))))
+      (delete-directory dir t)))
+  (let ((opened nil))
+    (cl-letf (((symbol-function 'browse-url)
+               (lambda (url) (setq opened url))))
+      (list-value-visit
+       (nixos-commit-create
+        :revision "f00d"
+        :url "https://example.com/owner/repo/commit/f00d")))
+    (should (equal opened
+                   "https://example.com/owner/repo/commit/f00d")))
+  (should-error (list-value-visit (nixos-commit-create :revision "f00d"))
+                :type 'user-error))
+
+(ert-deftest nixos-commit-section-needs-a-local-directory ()
+  "A commit with a local directory becomes a `commit' section."
+  (let* ((dir (make-temp-file "nixos-commit-" t))
+         (commit (nixos-commit-create :revision "f00d" :directory dir)))
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'nixos--magit-available-p)
+                     (lambda () t)))
+            (should (equal (list-value-section commit)
+                           '(commit . "f00d"))))
+          (cl-letf (((symbol-function 'nixos--magit-available-p)
+                     (lambda () nil)))
+            (should-not (list-value-section commit))))
+      (delete-directory dir t)))
+  (cl-letf (((symbol-function 'nixos--magit-available-p) (lambda () t)))
+    (should-not (list-value-section
+                 (nixos-commit-create
+                  :revision "f00d"
+                  :url "https://example.com/owner/repo/commit/f00d")))))
+
 (ert-deftest nixos-reference-value-shortens-under-the-real-value ()
   "A reference value shortens in text and keeps the real value."
   (cl-letf (((symbol-function 'buffer-url-pretty-print)
@@ -2789,7 +2879,13 @@ claims a search."
         (should (equal (list-path-path path) "/nix/store/abc-source"))
         (should (eq (get-text-property 0 'face (list-value-text path))
                     'list-value-directory)))
-      (should (equal (cdr (assoc "Revision" details)) "f00d"))
+      (let ((revision (cdr (assoc "Revision" details))))
+        (should (nixos-commit-p revision))
+        (should (equal (nixos-commit-revision revision) "f00d"))
+        (let ((text (list-value-text revision)))
+          (should (equal text "f00d"))
+          (should (eq revision (get-text-property 0 'list-value text)))
+          (should (eq (get-text-property 0 'face text) 'nixos-revision))))
       ;; The date value carries the date face of this package.
       (should (eq (get-text-property
                    0 'face
@@ -2931,6 +3027,75 @@ that names a node carries that node's source."
         (should (zerop list-detail-indent))
         (should (= nixos--flake-input-indent 2))
        (kill-buffer displayed)))))
+
+(ert-deftest nixos-flake-overview-revision-is-a-commit-section ()
+  "A locally resolvable revision renders as a Magit commit section."
+  (skip-unless (nixos--magit-available-p))
+  (let* ((dir (make-temp-file "nixos-flake-commit-" t))
+         (meta (make-hash-table :test 'equal))
+         (locked (make-hash-table :test 'equal))
+         (cache (make-hash-table :test 'equal))
+         (displayed nil))
+    (unwind-protect
+        (progn
+          (puthash "revision" "f00d" meta)
+          (puthash "type" "git" locked)
+          (puthash "url" (concat "file://" dir) locked)
+          (puthash "locked" locked meta)
+          (cl-letf (((symbol-function 'pop-to-buffer)
+                     (lambda (buf &optional _action)
+                       (setq displayed buf)
+                       (set-buffer buf))))
+            (nixos--display-flake-overview
+             (nixos--make-flake-overview dir cache meta)))
+          (with-current-buffer displayed
+            (goto-char (point-min))
+            (search-forward "Revision:")
+            (let ((section (magit-current-section)))
+              (should (object-of-class-p section 'magit-commit-section))
+              (should (eq (oref section type) 'commit))
+              (should (equal (oref section value) "f00d"))
+              (should (equal (magit-section-value-if 'commit) "f00d")))
+            (should (member "Revision"
+                            (mapcar #'car (nixos--browse-imenu-index)))))
+          (kill-buffer displayed))
+      (delete-directory dir t))))
+
+(ert-deftest nixos-flake-overview-remote-revision-visits-the-forge ()
+  "A remote revision stays a leaf and opens its forge commit URL."
+  (let* ((meta (make-hash-table :test 'equal))
+         (locked (make-hash-table :test 'equal))
+         (cache (make-hash-table :test 'equal))
+         (displayed nil)
+         (opened nil))
+    (puthash "revision" "f00d" meta)
+    (puthash "type" "github" locked)
+    (puthash "owner" "owner" locked)
+    (puthash "repo" "repo" locked)
+    (puthash "locked" locked meta)
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'pop-to-buffer)
+                     (lambda (buf &optional _action)
+                       (setq displayed buf)
+                       (set-buffer buf))))
+            (nixos--display-flake-overview
+             (nixos--make-flake-overview "/tmp/ref" cache meta)))
+          (with-current-buffer displayed
+            (goto-char (point-min))
+            (search-forward "Revision:")
+            (should (equal (oref (magit-current-section) value)
+                           '("Revision")))
+            (search-forward "f00d")
+            (goto-char (match-beginning 0))
+            (cl-letf (((symbol-function 'browse-url)
+                       (lambda (url) (setq opened url))))
+              (nixos-flake-visit-output))
+            (should (equal opened
+                           "https://github.com/owner/repo/commit/f00d")))
+          (kill-buffer displayed))
+      (when (buffer-live-p displayed)
+        (kill-buffer displayed)))))
 
 (ert-deftest nixos-flake-overview-revert ()
   "`revert-buffer' reruns `nixos-flake' on the reference of the buffer.

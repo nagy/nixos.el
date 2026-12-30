@@ -39,8 +39,8 @@ live in `README.org`.
   ert-run-tests-batch-and-exit`.  `package-initialize` puts the
   dependencies, `nix-mode` included, on the load path.  The Evil suite
   needs the `nix develop` shell, because a bare Emacs has no Evil.
-- `nix develop` gives Emacs with `magit-section`, `nix-mode` and Evil
-  loadable, plus the `nix` CLI and treefmt.
+- `nix develop` gives Emacs with `magit-section`, `nix-mode`, Evil and
+  Magit loadable, plus the `nix` CLI and treefmt.
 
 ## Architecture
 
@@ -57,7 +57,9 @@ with the object, and renders its `list-row-details` map through
 `nixos-package-from-search` normalize the raw JSON or alist once at the
 boundary.  Caches hold these objects; display, tables, annotations,
 eldoc and bookmarks read their slots.  `nixos-input` is one build input
-of a package.  Do not reintroduce parallel raw shapes in a renderer.
+of a package, and `nixos-commit` is the flake revision value with its
+local repository and forge URL.  Do not reintroduce parallel raw shapes
+in a renderer.
 
 ### Detail buffers
 
@@ -71,9 +73,12 @@ a scalar, and a nil item value prints its key alone.
 
 Use the list-mode typed values: `url` for URLs and forge references,
 `list-path` for store paths, source positions and flake source paths,
-`list-link` for clickable names, `list-time` for timestamps, and
-`list-cell` for face runs inside a cell.  A detail map key is a string
-key path; keep it stable across a refresh and unique among its siblings.
+`list-link` for clickable names, `list-time` for timestamps,
+`nixos-commit` for flake revisions, and `list-cell` for face runs inside
+a cell.  A detail map key is a string key path; keep it stable across a
+refresh and unique among its siblings.  A `nixos-commit` with a local
+directory asks `list-value-section` for a `commit` section when Magit is
+available, and otherwise stays a plain leaf.
 
 ### Point keeping and folds
 
@@ -148,10 +153,11 @@ overlay.
 
 ### Optional integrations
 
-`embark`, `org` and `evil` stay out of `Package-Requires`, and `tired`
-and `buffer-url` stay optional to `list-mode-value`.  Guard a call with
-`fboundp`, guard a hook with `with-eval-after-load`, and guard a test
-with `skip-unless`.
+`embark`, `org`, `evil` and `magit` stay out of `Package-Requires`, and
+`tired` and `buffer-url` stay optional to `list-mode-value`.  Guard a call
+with `fboundp`, guard a hook with `with-eval-after-load`, and guard a test
+with `skip-unless`.  Magit is loadable in the dev shell and the check for
+its commit section, but a user installs it separately.
 
 ## Rules
 
@@ -177,8 +183,8 @@ with `skip-unless`.
   `list-cell` or a typed value.  `list-detail` keeps both `face` and
   `font-lock-face` on every line.
 - Detail values use the `list-mode` typed values: `url`, `list-path`,
-  `list-link`, `list-time` and `list-cell`.  Do not restore the old
-  `nixos-url`, `nixos-path` or custom point-record machinery.
+  `list-link`, `list-time`, `nixos-commit` and `list-cell`.  Do not restore
+  the old `nixos-url`, `nixos-path` or custom point-record machinery.
 - Keep `nixos--package-output-re` on both `legacyPackages` and `packages`.
   A narrower regexp leaks the other prefix into an entry name and into the
   Nix export.
@@ -213,9 +219,9 @@ with `skip-unless`.
   edit.  It calls `package-initialize` first, so a test never skips for a
   dependency the build has.  A behavior change ships a test.
 - A detail section test reads the tree through `magit-current-section`,
-  `(oref section value)` as the key path, `(oref section hidden)` and
-  `(oref section content)`.  It does not read the buffer text.  A fold
-  hides its body, so `search-forward` skips it.
+  `(oref section value)` as the key path or typed section value,
+  `(oref section hidden)` and `(oref section content)`.  It does not read
+  the buffer text.  A fold hides its body, so `search-forward` skips it.
 - A table test builds its buffer with the mode, calls
   `nixos--browse-table-refresh` once and reads the rows through
   `list-row-key` and `list-row-cells`.  It never calls `tabulated-list-print`
@@ -240,6 +246,7 @@ with `skip-unless`.
 | iets | optional | `nixos-iets.el` runs it; the `NIX-EMACS-PROGRAM` annotation pins its store path into `nixos-iets-executable` |
 | org-mode | optional | `ol-nixos.el` |
 | evil | optional | `evil-nixos.el` |
+| magit | optional | `magit-show-commit` for a locally resolvable flake revision; without it the revision opens its forge commit URL |
 | tired | optional | `tired-shorten-path` for `list-path` values in detail buffers |
 | buffer-url | optional | `buffer-url-pretty-print` for `url` values in detail buffers |
 | embark | optional | export targets and actions |

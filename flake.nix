@@ -114,9 +114,10 @@
               pkgs.emacsPackages.nix-mode
             ];
 
-            # Evil backs the opt-in evil-nixos.el layer and its test suite.
-            # The package byte-compiles and tests against it but never
-            # requires it, so it must not reach the user's environment.
+            # Evil backs the opt-in evil-nixos.el layer and its test suite,
+            # and Magit backs the commit section of a flake overview.  The
+            # package byte-compiles and tests against both but requires
+            # neither, so neither reaches the user's environment.
             #
             # list-mode, magit-section and nix-mode repeat here even
             # though they are declared: the dev shell's wrapper descends
@@ -124,6 +125,7 @@
             # so a declared dependency alone is unloadable in `nix develop'.
             buildRequires = [
               pkgs.emacsPackages.evil
+              pkgs.emacsPackages.magit
               inputs.emacs-list-mode.packages.${system}.default
               pkgs.emacsPackages.magit-section
               pkgs.emacsPackages.nix-mode

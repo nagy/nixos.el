@@ -31,11 +31,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798665300,
-        "narHash": "sha256-/m0pc+NxCG8TkAV/ZPNqX/WFZ42GA0BwbYMeW/cwOuQ=",
+        "lastModified": 1798673400,
+        "narHash": "sha256-wdOV5pAySum/U49lNqX1NY8g7L8dw5tl3IIEN4XXN3g=",
         "owner": "nagy",
         "repo": "emacs-list-mode",
-        "rev": "a57a072899ea81bab741907a45b6befd20e74e29",
+        "rev": "9bcbace609820f75045f914d6aab184ee9384e06",
         "type": "github"
       },
       "original": {
