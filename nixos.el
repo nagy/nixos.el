@@ -322,11 +322,28 @@ SOURCE is the package origin as understood by
            (nixos-package-pname package)
            "")))
 
+(cl-defstruct (nixos-flake-type (:constructor nixos-flake-type-create))
+  "A flake output type that Nix itself names.
+NAME is the type string from `nix flake show', such as
+\"derivation\"."
+  name)
+
+(defun nixos--flake-type-from-json (type)
+  "Return TYPE as a `nixos-flake-type', or nil when TYPE is not a string."
+  (when (stringp type)
+    (nixos-flake-type-create :name type)))
+
+(cl-defmethod list-value-text ((value nixos-flake-type))
+  "Return the Nix-chosen name of VALUE in the builtin face."
+  (propertize (nixos-flake-type-name value)
+              'list-value value
+              'face 'font-lock-builtin-face))
+
 (cl-defstruct (nixos-flake-node (:constructor nixos-flake-node-create))
   "One leaf output of a Nix flake.
-PATH is the full dotted output path.  TYPE is the flake show node
-type.  NAME is the derivation or configuration name, or nil.
-DESCRIPTION is the node description, or nil.  REF is the flake
+PATH is the full dotted output path.  TYPE is the `nixos-flake-type'
+that Nix names, or nil.  NAME is the derivation or configuration name,
+or nil.  DESCRIPTION is the node description, or nil.  REF is the flake
 reference that the node came from, or nil."
   path type name description ref)
 
@@ -335,7 +352,7 @@ reference that the node came from, or nil."
 REF is the flake reference the leaf came from."
   (nixos-flake-node-create
    :path path
-   :type (nixos--json-field data "type")
+   :type (nixos--flake-type-from-json (nixos--json-field data "type"))
    :name (nixos--json-field data "name")
    :description (nixos--json-field data "description")
    :ref ref))
@@ -1033,7 +1050,8 @@ top-level input items stay flush."
                                     (let ((node (gethash name cache)))
                                       (if-let* ((type (nixos-flake-node-type
                                                        node)))
-                                          (string-width type)
+                                          (string-width
+                                           (nixos-flake-type-name type))
                                         0)))
                                   names))))
     (mapcar
@@ -1047,11 +1065,14 @@ top-level input items stay flush."
               (value (cond
                       ((and type desc)
                        (list-cell
-                        type 'nixos-field-label
-                        (make-string (+ 1 (- max-type (string-width type))) ?\s)
+                        (list-value-text type) nil
+                        (make-string (+ 1 (- max-type
+                                             (string-width
+                                              (nixos-flake-type-name type))))
+                                     ?\s)
                         'default
                         desc 'nixos-description))
-                      (type (list-cell type 'nixos-field-label))
+                      (type (list-cell (list-value-text type) nil))
                       (desc (list-cell desc 'nixos-description))
                       (t nil))))
          (cons (nixos--link-key name action help)

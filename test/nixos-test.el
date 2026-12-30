@@ -2524,11 +2524,24 @@ claims a search."
       (should (gethash "templates.minimal" table))
       (let ((leaf (gethash "packages.x86_64-linux.hello" table)))
         (should (nixos-flake-node-p leaf))
-        (should (equal (nixos-flake-node-type leaf) "derivation"))
+        (let ((type (nixos-flake-node-type leaf)))
+          (should (nixos-flake-type-p type))
+          (should (equal (nixos-flake-type-name type) "derivation")))
         (should (equal (nixos-flake-node-name leaf) "hello-2.12")))
       ;; Non-leaf grouping nodes are not leaves.
       (should-not (gethash "packages" table))
       (should-not (gethash "packages.x86_64-linux" table)))))
+
+(ert-deftest nixos-flake-type-text-paints-builtin ()
+  "A flake type prints its Nix-chosen name in the builtin face."
+  (let* ((type (nixos--flake-type-from-json "derivation"))
+         (text (list-value-text type)))
+    (should (nixos-flake-type-p type))
+    (should (equal "derivation" (substring-no-properties text)))
+    (should (eq 'font-lock-builtin-face
+                (get-text-property 0 'face text)))
+    (should (eq type (get-text-property 0 'list-value text)))
+    (should-not (nixos--flake-type-from-json nil))))
 
 (ert-deftest nixos-flake-display ()
   "`nixos--display-flake' renders type, path, name, description, flake ref."
@@ -2553,6 +2566,10 @@ claims a search."
           (should (string-match-p "hello-2.12" content))
           (should (string-match-p "A greeting program" content))
           (should (string-match-p "Flake:" content))
+          (goto-char (point-min))
+          (should (search-forward "derivation" nil t))
+          (should (eq 'font-lock-builtin-face
+                      (get-text-property (match-beginning 0) 'font-lock-face)))
           ;; Browse metadata is set.
           (should (eq nixos--browse-type 'flake))
           (should (equal nixos--browse-name
@@ -2976,7 +2993,7 @@ plain `face' property.  Each face must also name `font-lock-face'."
             (should (eq (paint "A demo flake") 'nixos-description))
             (should (eq (paint "2026-") 'nixos-date))
             (should (eq (paint "Outputs") 'magit-section-heading))
-            (should (eq (paint "derivation") 'nixos-field-label))
+            (should (eq (paint "derivation") 'font-lock-builtin-face))
             (should (eq (paint "A greeting program") 'nixos-description))
             (should (eq (paint "packages.x86_64-linux.hello") 'link))))
       (kill-buffer displayed))))
